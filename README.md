@@ -1,52 +1,79 @@
-# TM Watchlist — Companion Website
+# Swing dashboard
 
-This is **Step 1–2** of the build order in the master prompt: Supabase schema + Auth +
-RLS, and a Dashboard that reads/writes that schema end-to-end (no live prices or
-alerts yet — those are steps 3–5).
+A private web page on your own computer that scans Indian stocks and ETFs for the swing and positional setups in
+*Swing_Positional_Setups*, backtests each setup, and shows any signal on the TANMOY chart with its drawing tools
+(copied from the trading journal). It only scans and backtests. It does not connect to a broker or place orders.
 
-## What's here
+## What it does
 
-- `supabase/schema.sql` — the full Postgres schema: `watchlists`, `sections`,
-  `symbols` (unique key `(watchlist_id, section_id, ticker, exchange)`, never
-  `ticker` alone), `user_settings` (Upstox token + Telegram link, token hidden
-  from the client via a `user_settings_public` view), `alerts` (generic
-  `{type, operator, value, field}` condition column), `alert_history`. RLS is
-  owner-only on every table. `pg_cron`/`pg_net` extensions are enabled up front
-  for the Step-3 scheduled job. Realtime is enabled on the sync-relevant tables.
-- Next.js 14 (App Router, JS, Tailwind, dark theme) with Supabase Auth
-  (email/password + magic link) and a middleware-based session guard.
-- `/dashboard` — full CRUD: multiple watchlists, a Super Watchlist aggregate
-  view, sections, symbols, color tags, notes, compact toggle. CMP / Prev Day
-  High / Today's Move / RVOL columns are stubbed (`—`) — that's Step 3.
-- `/alerts`, `/settings` — read the real tables/view already, with the still-
-  to-build pieces (condition builder, Telegram connect) clearly marked.
-- Realtime subscription on `watchlists`/`sections`/`symbols` so changes from
-  the extension (once its sync loop is added) or another tab show up live.
+- **Scanner:** every setup and chart pattern on **daily and weekly** bars (weekly bars are built from daily
+  prices). Each row says **BUY NEXT OPEN**, **BUY ABOVE** (a price to buy above) or **WATCH**, with entry, stop,
+  target, quantity for your capital and risk, and position value. Results are also saved to `scans/scan_<date>.csv`.
+- **Backtest:** per setup and timeframe, the number of trades, win rate, average R, total R, profit factor,
+  maximum drawdown in R, average bars held, and every trade. Click a trade to see it on the chart.
+- **ETF strategies:** ETF Shop, 28 SMA momentum, weekly momentum rotation (2 versions) and relative strength
+  rotation, with the account value curve, return by year and the trades.
+- **Chart:** the TANMOY chart with your drawing tools (drawings are kept in the browser, per stock). A scanner
+  row shows its entry, stop, target and the pattern line; a backtest shows buy and sell marks.
 
-## Setup
+Setups: 44 MA pullback, 2MA first pullback, 44 MA Blast, RSI Highway, Weekly trap, Momentum burst, Qullamaggie
+base breakout, O'Neil new high, Stage 2 weekly (weekly only), range contraction after a 6.5% day, delayed episodic
+pivot, swing-high break, EMA ribbon pullback, Supertrend + 200 EMA, Darvas box.
+Patterns: rectangle, ascending triangle, symmetrical triangle, falling wedge, trendline breakout, trendline
+breakout with retest, flag, cup with handle, double bottom, inverse head and shoulders. Each pattern is tested
+twice: with its measured target, and with a 20 EMA trailing exit.
 
-1. Create a free Supabase project.
-2. In the SQL editor, run `supabase/schema.sql` once.
-3. In Authentication settings, make sure "Confirm email" matches what you
-   want (magic link + signup both use `emailRedirectTo` back to
-   `/auth/callback`).
-4. Copy `.env.local.example` to `.env.local` and fill in your project's URL
-   and anon key (Project Settings → API).
-5. `npm install && npm run dev`, then visit `/signup` to create your account.
-6. Deploy to Vercel (Hobby plan, free): import the repo, add the same two env
-   vars, deploy. No custom domain needed to start.
+Rules from the document that apply to all setups: NIFTYBEES must close above its 50 SMA (you can switch this
+off), average turnover of at least ₹10 crore for stocks and ₹1 crore for ETFs, risk 1% of capital per trade,
+and a position no bigger than 20% of capital. You can change all of these on the page.
 
-## Next steps (build order §9, steps 3–6)
+## Run it on Windows
 
-- **Step 3**: Supabase Edge Function + `pg_cron` schedule that calls Upstox,
-  writes CMP/prev-day-OHLC/RVOL somewhere the dashboard can read (a `quotes`
-  table or a Realtime broadcast), and replaces the `LiveBadges` stub in
-  `components/WatchlistBoard.js`.
-- **Step 4**: Alert condition builder UI on `/alerts` writing to the `alerts`
-  table (schema's already there), plus the same Edge Function evaluating
-  active alerts and inserting into `alert_history`.
-- **Step 5**: Telegram bot + `t.me/<bot>?start=<code>` linking flow, writing
-  `telegram_chat_id` onto `user_settings`, and sending on each new
-  `alert_history` row.
-- **Step 6**: extension-side push/pull sync loop (§3) against these same
-  tables — nothing on the website needs to change for that.
+1. Install **Python 3.10 or newer** from https://www.python.org/downloads/ . On the first installer screen,
+   tick **Add python.exe to PATH**.
+2. Download this folder (on GitHub: **Code > Download ZIP**, then unzip it), or `git clone` it.
+3. Double-click **setup_windows.bat** once. It makes a private `.venv` folder and installs the packages.
+4. Double-click **start_dashboard.bat**. Your browser opens http://127.0.0.1:8765 . Keep the black window
+   open while you use the page, and close it to stop.
+5. Press **Run scanner**. The first run downloads about 5 years of prices for each stock, so it takes a few
+   minutes for Nifty 50 and longer for Nifty 500. Later runs only fetch the new days.
+
+## Where prices come from
+
+- **Upstox (default):** Upstox's free public candle API, the same one your trading journal uses. No login.
+- **Yahoo Finance:** a backup.
+- **My CSV folder:** point it at a folder of files named `SYMBOL.csv` (for example a Fyers export). Columns can
+  be `date, open, high, low, close, volume` in any order, with dates or epoch seconds.
+
+Downloads are kept in `data_cache/`. Tick **Download fresh prices now** to fetch the latest day again.
+
+Lists of stocks are in `universes/`. `nifty50.txt` was typed in by hand, so check it against
+https://www.niftyindices.com after an index change. Nifty 500 is downloaded from NSE and cached for a week.
+Choose **My own list** to type any symbols.
+
+## Command line (optional)
+
+```
+.venv\Scripts\python.exe cli.py scan
+.venv\Scripts\python.exe cli.py backtest --setups s01 p_tline --timeframes weekly
+.venv\Scripts\python.exe cli.py etf --strategy rs_rot
+```
+
+## How the backtest counts
+
+- Results are in R: 1R is the distance from entry to stop. No brokerage, taxes or slippage.
+- Entries happen on the next bar's open (or when price trades through the BUY ABOVE level). If a bar opens
+  past the level, the entry is that open.
+- When the stop and the target are both inside one bar, the stop is counted first.
+- One trade at a time per setup per stock. Trades still open at the last bar are marked open and valued at the
+  last close.
+- Swing points are only used once they are confirmed (3 bars later, 5 for trendlines), and weekly RSI uses the
+  last finished week, so the backtest does not peek at the future.
+
+## Files
+
+- `engine/`: indicators, price download, setups, patterns, ETF strategies, the trade simulator.
+- `server.py`: the local web server. `static/`: the page. `static/vendor/`: chart and drawing tools copied from
+  the trading journal (the chart has one addition for entry, stop and target lines and trade marks).
+- `tests/`: `make_test_data.py` writes made-up prices for testing; `test_patterns.py` checks pattern breakouts
+  on hand-drawn charts (`python tests/test_patterns.py`).

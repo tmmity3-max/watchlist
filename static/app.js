@@ -1,0 +1,225 @@
+/* Swing dashboard page: settings, scanner, backtest, ETF strategies and the TANMOY chart. */
+(() => {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const nf0 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 0 });
+  const nf2 = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const FIELDS = ["universe", "custom", "source", "csv_dir", "years", "timeframes", "capital", "risk_pct", "max_pos_pct",
+    "min_turnover_cr", "min_turnover_etf_cr", "ignore_market"];
+  const SAVE = "swing-dash-settings";
+  let META = null, SCAN = [], TRADES = [], STATS = [], CATALOG = {};
+
+  // ---------- theme
+  const setTheme = (t) => { document.documentElement.dataset.theme = t; localStorage.setItem("swing-theme", t); };
+  setTheme(localStorage.getItem("swing-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+  $("#theme").onclick = () => { setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); CHARTS.forEach((c) => c.ch.draw()); };
+
+  // ---------- tabs
+  $$(".tab").forEach((b) => b.onclick = () => {
+    $$(".tab").forEach((x) => x.classList.toggle("on", x === b));
+    $$(".pane").forEach((p) => p.classList.toggle("on", p.id === "tab-" + b.dataset.tab));
+    requestAnimationFrame(() => CHARTS.forEach((c) => c.ch.draw()));
+  });
+
+  // ---------- log
+  const logEl = $("#log");
+  const log = (m) => { logEl.textContent += m + "\n"; logEl.scrollTop = logEl.scrollHeight; };
+
+  // ---------- settings
+  function readSettings() {
+    const o = {};
+    for (const f of FIELDS) { const el = $("#" + f); o[f] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value; }
+    o.setups = $$("#setupList input:checked").map((x) => x.value);
+    o.refresh = $("#refresh").checked;
+    return o;
+  }
+  function saveSettings() { const o = readSettings(); delete o.refresh; localStorage.setItem(SAVE, JSON.stringify(o)); }
+  function applySettings(o) {
+    for (const f of FIELDS) { const el = $("#" + f); if (o[f] === undefined) continue; el.type === "checkbox" ? (el.checked = !!o[f]) : (el.value = o[f]); }
+    if (o.setups) $$("#setupList input").forEach((x) => x.checked = o.setups.includes(x.value));
+    $("#customWrap").hidden = $("#universe").value !== "custom";
+    $("#csvWrap").hidden = $("#source").value !== "csv";
+  }
+
+  async function init() {
+    META = await (await fetch("/api/meta")).json();
+    $("#universe").innerHTML = META.universes.map((u) => `<option value="${u}">${({ "nifty50+etf": "Nifty 50 + ETFs", nifty50: "Nifty 50", nifty500: "Nifty 500", etf: "ETFs only", custom: "My own list" })[u] || u}</option>`).join("");
+    $("#setupList").innerHTML = META.catalog.map((c) => { CATALOG[c.id] = c; return `<label><input type="checkbox" value="${c.id}" data-kind="${c.kind}" checked>${esc(c.name)} <span class="kind">${c.kind === "pattern" ? "pattern" : c.id.toUpperCase()}${c.weekly_only ? ", weekly only" : ""}</span></label>`; }).join("");
+    $("#cSetup").innerHTML += META.catalog.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+    $("#etfStrat").innerHTML = Object.entries(META.etf_strategies).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+    applySettings(META.defaults);
+    try { applySettings(JSON.parse(localStorage.getItem(SAVE) || "{}")); } catch (e) { /* ignore */ }
+    $$(".settings input, .settings select, .settings textarea").forEach((el) => el.addEventListener("change", () => {
+      $("#customWrap").hidden = $("#universe").value !== "custom"; $("#csvWrap").hidden = $("#source").value !== "csv"; saveSettings();
+    }));
+    $$("[data-sel]").forEach((b) => b.onclick = () => { const k = b.dataset.sel; $$("#setupList input").forEach((x) => x.checked = k === "all" || x.dataset.kind === k); saveSettings(); });
+  }
+
+  // ---------- jobs
+  async function runJob(url, body, btn) {
+    btn.disabled = true; const label = btn.textContent; btn.textContent = "Working ...";
+    $(".logbox").open = true; log(`--- ${new Date().toLocaleTimeString()} ${label}`);
+    try {
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const { job } = await r.json();
+      let since = 0;
+      for (;;) {
+        await new Promise((res) => setTimeout(res, 700));
+        const j = await (await fetch(`/api/job/${job}?since=${since}`)).json();
+        j.log.forEach(log); since = j.next;
+        if (j.done) { if (j.error) throw new Error(j.error); return j.result; }
+      }
+    } catch (e) { log("Error: " + e.message); alert("Something went wrong: " + e.message + "\nSee the log at the bottom."); return null; }
+    finally { btn.disabled = false; btn.textContent = label; }
+  }
+
+  // ---------- tables
+  function table(el, rows, cols, onClick, sortState = {}) {
+    const render = () => {
+      let rs = rows.slice();
+      if (sortState.k) rs.sort((a, b) => { const x = a[sortState.k], y = b[sortState.k]; const c = (x ?? -1e18) > (y ?? -1e18) ? 1 : (x ?? -1e18) < (y ?? -1e18) ? -1 : 0; return sortState.d * c; });
+      el.innerHTML = `<thead><tr>${cols.map((c) => `<th class="${c.t ? "t" : ""}" data-k="${c.k}">${esc(c.h)}${sortState.k === c.k ? (sortState.d > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr></thead>` +
+        `<tbody>${rs.map((r) => `<tr data-i="${r.__i}">${cols.map((c) => `<td class="${c.t ? "t" : ""} ${c.cls ? c.cls(r) : ""}">${c.f ? c.f(r[c.k], r) : esc(r[c.k] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      $$("th", el).forEach((th) => th.onclick = () => { const k = th.dataset.k; sortState.d = sortState.k === k ? -sortState.d : -1; sortState.k = k; render(); });
+      $$("tbody tr", el).forEach((tr) => tr.onclick = () => { $$("tr.sel", el).forEach((x) => x.classList.remove("sel")); tr.classList.add("sel"); onClick && onClick(+tr.dataset.i); });
+    };
+    render();
+  }
+  const num = (v) => v == null ? "" : nf2.format(v);
+  const int = (v) => v == null ? "" : nf0.format(v);
+  const sgn = (v) => v == null ? "" : `<span class="${v > 0 ? "pos" : v < 0 ? "neg" : ""}">${v > 0 ? "+" : ""}${nf2.format(v)}</span>`;
+  const stTag = (s) => `<span class="st ${s === "BUY NEXT OPEN" ? "st-open" : s === "BUY ABOVE" ? "st-above" : "st-watch"}">${esc(s)}</span>`;
+
+  // ---------- scanner
+  function drawScan() {
+    const fs = $("#fStatus").value, ft = $("#fTf").value, tx = $("#fText").value.trim().toUpperCase();
+    const rows = SCAN.filter((r) => (!fs || r.status === fs) && (!ft || r.timeframe === ft) && (!tx || r.symbol.includes(tx) || (r.setup_name || "").toUpperCase().includes(tx)));
+    table($("#scanTable"), rows, [
+      { k: "symbol", h: "Symbol", t: 1, f: (v) => `<b>${esc(v)}</b>` }, { k: "timeframe", h: "TF", t: 1 },
+      { k: "setup_name", h: "Setup", t: 1 }, { k: "status", h: "Status", t: 1, f: stTag },
+      { k: "signal_date", h: "Signal", t: 1 }, { k: "close", h: "Close", f: num }, { k: "entry", h: "Entry", f: num },
+      { k: "stop", h: "Stop", f: num }, { k: "target", h: "Target", f: num }, { k: "risk_pct", h: "Risk %", f: num },
+      { k: "reward_R", h: "R:R", f: num }, { k: "qty", h: "Qty", f: int }, { k: "position_value", h: "Value ₹", f: int },
+      { k: "note", h: "Note", t: 1 },
+    ], (i) => openScanRow(i));
+    $("#scanEmpty").textContent = SCAN.length ? (rows.length ? "" : "No rows match the filters.") : "No signals on the latest bars. Try more stocks, the other timeframe, or untick the market rule to see what would show.";
+  }
+  ["#fStatus", "#fTf", "#fText"].forEach((s) => $(s).addEventListener("input", drawScan));
+
+  $("#runScan").onclick = async () => {
+    const res = await runJob("/api/scan", readSettings(), $("#runScan"));
+    if (!res) return;
+    SCAN = res.rows.map((r, i) => Object.assign(r, { __i: i }));
+    const m = res.market_ok;
+    $("#mkt").innerHTML = `${res.symbols} symbols, last bar ${esc(res.last_bar || "?")}. ` + (m ? `Market: NIFTYBEES ${nf2.format(m.close)} is <b class="${m.ok ? "pos" : "neg"}">${m.ok ? "above" : "below"}</b> its 50 SMA (${nf2.format(m.sma50)}).` : "");
+    $("#dlScan").hidden = !SCAN.length; $("#scanFilters").hidden = !SCAN.length;
+    drawScan();
+    if (SCAN.length) openScanRow(0);
+  };
+
+  // ---------- charts
+  const CHARTS = new Map();
+  function makeChart(host) {
+    if (CHARTS.has(host.id)) return CHARTS.get(host.id);
+    host.appendChild($("#chartTpl").content.cloneNode(true));
+    const wrap = $(".tc-wrap", host), canvas = $(".tc-canvas", host), bar = $(".draw-side", host);
+    const ch = new window.TanmoyChart(canvas, { readout: $(".tc-readout", host), simple: true, bases: false });
+    if (window.TCDraw) ch.drawLayer = new window.TCDraw.Layer(ch, bar, { float: $(".draw-float", host), status: $(".draw-status", host) });
+    new ResizeObserver(() => wrap.style.setProperty("--tc-draw-w", bar.offsetWidth + "px")).observe(bar);
+    $$("[data-act]", host).forEach((b) => b.onclick = () => {
+      const a = b.dataset.act;
+      if (a === "zin") ch.zoom(0.8); else if (a === "zout") ch.zoom(1.25); else if (a === "reset") ch.reset(); else if (a === "log") ch.setLog(!ch.log);
+    });
+    const o = { ch, host };
+    CHARTS.set(host.id, o);
+    return o;
+  }
+  async function showChart(host, q, title, sub) {
+    const s = readSettings();
+    const p = new URLSearchParams(Object.assign({ source: s.source, csv_dir: s.csv_dir, years: s.years }, q));
+    const r = await fetch("/api/chart?" + p);
+    if (!r.ok) { const m = "Chart: " + ((await r.json().catch(() => ({}))).detail || r.status); log(m); alert(m); return; }
+    const data = await r.json();
+    const o = makeChart(host);
+    $(".c-title", host).textContent = title; $(".c-sub", host).textContent = sub || "";
+    o.ch.setData(data);
+  }
+  function openScanRow(i) {
+    const r = SCAN[i]; if (!r) return;
+    showChart($("#scanChartHost"), { symbol: r.symbol, tf: r.timeframe, setup: r.setup, row: i },
+      `${r.symbol} · ${r.timeframe}`, `${r.setup_name}: ${r.status}, entry ${num(r.entry)}, stop ${num(r.stop)}${r.target != null ? ", target " + num(r.target) : ""}`);
+  }
+  $("#cGo").onclick = () => {
+    const sym = $("#cSym").value.trim().toUpperCase(); if (!sym) return;
+    showChart($("#mainChartHost"), { symbol: sym, tf: $("#cTf").value, setup: $("#cSetup").value, trades: $("#cTrades").checked ? 1 : 0 }, `${sym} · ${$("#cTf").value}`,
+      $("#cSetup").value ? CATALOG[$("#cSetup").value].name : "");
+  };
+  $("#cSym").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#cGo").click(); });
+
+  // ---------- backtest
+  function drawTrades() {
+    const st = $("#fBtSetup").value, tx = $("#fBtText").value.trim().toUpperCase();
+    const rows = TRADES.filter((r) => (!st || r.setup + "|" + r.timeframe === st) && (!tx || r.symbol.includes(tx))).slice(0, 3000);
+    table($("#tradeTable"), rows, [
+      { k: "symbol", h: "Symbol", t: 1, f: (v) => `<b>${esc(v)}</b>` }, { k: "timeframe", h: "TF", t: 1 }, { k: "setup_name", h: "Setup", t: 1 },
+      { k: "entry_date", h: "Entry date", t: 1 }, { k: "entry", h: "Entry", f: num }, { k: "stop", h: "Stop", f: num },
+      { k: "exit_date", h: "Exit date", t: 1 }, { k: "exit", h: "Exit", f: num }, { k: "R", h: "R", f: sgn },
+      { k: "bars", h: "Bars", f: int }, { k: "reason", h: "Exit reason", t: 1 }, { k: "status", h: "Status", t: 1 },
+    ], (i) => {
+      const t = TRADES[i];
+      $$(".tab").find((b) => b.dataset.tab === "chart").click();
+      $("#cSym").value = t.symbol; $("#cTf").value = t.timeframe; $("#cSetup").value = t.setup.replace("_trail", ""); $("#cTrades").checked = true;
+      showChart($("#mainChartHost"), { symbol: t.symbol, tf: t.timeframe, setup: t.setup, trades: 1 }, `${t.symbol} · ${t.timeframe}`, t.setup_name);
+    });
+  }
+  ["#fBtSetup", "#fBtText"].forEach((s) => $(s).addEventListener("input", drawTrades));
+  $("#runBt").onclick = async () => {
+    const body = readSettings();
+    body.pattern_exits = [$("#exTarget").checked && "target", $("#exTrail").checked && "trail"].filter(Boolean);
+    const res = await runJob("/api/backtest", body, $("#runBt"));
+    if (!res) return;
+    STATS = res.stats; TRADES = res.trades.map((r, i) => Object.assign(r, { __i: i }));
+    table($("#statTable"), STATS.map((r, i) => Object.assign(r, { __i: i })), [
+      { k: "setup_name", h: "Setup", t: 1 }, { k: "timeframe", h: "TF", t: 1 }, { k: "trades", h: "Trades", f: int },
+      { k: "win_rate", h: "Win %", f: num }, { k: "avg_R", h: "Avg R", f: sgn }, { k: "total_R", h: "Total R", f: sgn },
+      { k: "profit_factor", h: "Profit factor", f: num }, { k: "max_dd_R", h: "Max drawdown R", f: num },
+      { k: "avg_bars", h: "Avg bars held", f: num }, { k: "open", h: "Still open", f: int }, { k: "symbols_traded", h: "Symbols", f: int },
+    ], (i) => { const s = STATS[i]; $("#fBtSetup").value = s.setup + "|" + s.timeframe; drawTrades(); });
+    $("#fBtSetup").innerHTML = `<option value="">All</option>` + STATS.map((s) => `<option value="${s.setup}|${s.timeframe}">${esc(s.setup_name)} · ${s.timeframe}</option>`).join("");
+    $("#tradesHead").hidden = $("#btFilters").hidden = !TRADES.length;
+    $("#dlStats").hidden = $("#dlTrades").hidden = !TRADES.length;
+    drawTrades();
+  };
+
+  // ---------- ETF strategies
+  function drawCurve(eq) {
+    const cv = $("#etfCurve"), ctx = cv.getContext("2d"), dpr = devicePixelRatio || 1, W = cv.clientWidth, H = 260;
+    cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    const v = eq.v; if (!v.length) return;
+    const lo = Math.min(...v), hi = Math.max(...v), css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+    const X = (i) => 50 + (i / (v.length - 1 || 1)) * (W - 60), Y = (y) => 10 + (hi - y) / (hi - lo || 1) * (H - 30);
+    ctx.font = "11px sans-serif"; ctx.fillStyle = css("--text-3"); ctx.strokeStyle = css("--border");
+    for (let k = 0; k <= 4; k++) { const y = lo + (hi - lo) * k / 4; ctx.beginPath(); ctx.moveTo(50, Y(y)); ctx.lineTo(W - 10, Y(y)); ctx.stroke(); ctx.fillText(nf0.format(y / 1000) + "k", 2, Y(y) + 4); }
+    ctx.fillText(eq.d[0], 50, H - 4); ctx.fillText(eq.d[eq.d.length - 1], W - 80, H - 4);
+    ctx.strokeStyle = css("--blue") || "#2563EB"; ctx.lineWidth = 1.6; ctx.beginPath();
+    v.forEach((y, i) => i ? ctx.lineTo(X(i), Y(y)) : ctx.moveTo(X(i), Y(y))); ctx.stroke();
+  }
+  $("#runEtf").onclick = async () => {
+    const body = readSettings(); body.strategy = $("#etfStrat").value;
+    const res = await runJob("/api/etf", body, $("#runEtf"));
+    if (!res) return;
+    const s = res.summary, L = { final_value: "Final value ₹", total_return_pct: "Total return %", cagr_pct: "CAGR %", max_drawdown_pct: "Max drawdown %",
+      closed_trades: "Closed trades", open_positions: "Open positions", win_rate_pct: "Win rate %", avg_trade_pct: "Avg trade %", avg_days_held: "Avg days held",
+      max_days_held: "Longest hold, days", worst_open_loss_pct: "Worst open loss %", start: "From", end: "To" };
+    $("#etfSummary").innerHTML = s.error ? `<p>${esc(s.error)}</p>` : Object.entries(L).filter(([k]) => s[k] != null).map(([k, l]) => `<div class="kpi"><b>${typeof s[k] === "number" ? nf2.format(s[k]) : esc(s[k])}</b><span>${l}</span></div>`).join("") +
+      (s.yearly_return_pct ? `<div class="kpi" style="grid-column:1/-1"><span>Return by year %</span><b style="font-size:.9rem">${Object.entries(s.yearly_return_pct).map(([y, v]) => `${y}: ${sgn(v)}`).join(" · ")}</b></div>` : "");
+    drawCurve(res.equity);
+    const tr = res.trades.map((r, i) => Object.assign(r, { __i: i }));
+    const cols = tr.length ? Object.keys(tr[0]).filter((k) => k !== "__i").map((k) => ({ k, h: k.replace(/_/g, " "), t: typeof tr[0][k] === "string", f: typeof tr[0][k] === "number" ? num : null })) : [];
+    table($("#etfTrades"), tr, cols, null);
+    const dl = $("#dlEtf"); dl.href = "/api/download/etf?strategy=" + body.strategy; dl.hidden = !tr.length;
+  };
+
+  init().catch((e) => log("Could not start: " + e.message));
+})();

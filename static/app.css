@@ -1,0 +1,59 @@
+/* Swing dashboard page styles. Colours come from the theme variables in vendor/tc.css. */
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font,system-ui,sans-serif);background:var(--bg);color:var(--text);font-size:14px}
+.top{display:flex;align-items:center;gap:16px;padding:10px 18px;border-bottom:1px solid var(--border);background:var(--surface);position:sticky;top:0;z-index:5}
+.top h1{font-size:1.05rem;margin:0}
+.tabs{display:flex;gap:4px;flex:1}
+.tab{border:1px solid transparent;background:none;color:var(--text-2);padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit}
+.tab.on{background:var(--surface-2);color:var(--text);border-color:var(--border)}
+main{padding:14px 18px;max-width:1700px;margin:0 auto}
+.card{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:10px 14px;margin-bottom:12px}
+.card summary{cursor:pointer;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px 14px;margin-top:10px}
+.grid label,.filters label,.bar label{display:flex;flex-direction:column;gap:3px;font-size:.82rem;color:var(--text-2)}
+.grid label.wide{grid-column:1/-1}
+label.check{flex-direction:row!important;align-items:center;gap:6px}
+input,select,textarea{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:5px 7px}
+textarea{width:100%}
+button{font:inherit;cursor:pointer}
+.primary{background:var(--blue,#2563EB);color:#fff;border:0;border-radius:8px;padding:7px 16px;font-weight:600}
+.primary:disabled{opacity:.55;cursor:wait}
+.ghost{background:none;border:1px solid var(--border);color:var(--text);border-radius:7px;padding:5px 10px}
+.ghost.sm{padding:2px 8px;font-size:.8rem}
+.btnlink{text-decoration:none;font-size:.85rem}
+.setups{margin-top:12px}
+.row-head{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.setup-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:2px 12px;font-size:.84rem}
+.setup-list label{display:flex;gap:6px;align-items:center}
+.setup-list .kind{color:var(--text-3);font-size:.72rem}
+.pane{display:none}.pane.on{display:block}
+.bar{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin:6px 0 10px}
+.filters{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.muted{color:var(--text-3)}.small{font-size:.8rem}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+@media (max-width:1100px){.split{grid-template-columns:1fr}}
+.tablewrap{overflow:auto;max-height:70vh;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.tablewrap:empty{display:none}
+.tablewrap.tall{max-height:60vh}
+table.data{border-collapse:collapse;width:100%;font-size:.8rem}
+table.data th,table.data td{padding:5px 8px;border-bottom:1px solid var(--border);white-space:nowrap;text-align:right}
+table.data th{position:sticky;top:0;background:var(--surface-2);cursor:pointer;user-select:none;font-weight:600}
+table.data td.t,table.data th.t{text-align:left}
+table.data tbody tr{cursor:pointer}
+table.data tbody tr:hover{background:var(--surface-2)}
+table.data tbody tr.sel{background:color-mix(in srgb,var(--blue,#2563EB) 14%,transparent)}
+.pos{color:var(--green-acc)}.neg{color:var(--red-acc)}
+.st{font-weight:700;font-size:.72rem;padding:1px 6px;border-radius:4px}
+.st-open{background:var(--green-bg,#DCF2DF);color:var(--green-acc)}
+.st-above{background:color-mix(in srgb,var(--blue,#2563EB) 15%,transparent);color:var(--blue,#2563EB)}
+.st-watch{background:var(--surface-2);color:var(--text-2)}
+.chart-head{display:flex;gap:8px;align-items:center;margin-bottom:4px}
+.chart-head .spacer{flex:1}
+.side-chart .tc-wrap .tc-canvas{height:540px}
+#mainChartHost .tc-wrap .tc-canvas{height:max(480px,calc(100vh - 230px))}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.kpi{border:1px solid var(--border);border-radius:8px;padding:8px 10px;background:var(--surface)}
+.kpi b{display:block;font-size:1.05rem}
+.kpi span{font-size:.75rem;color:var(--text-3)}
+.curve{width:100%;border:1px solid var(--border);border-radius:8px;background:var(--surface);margin-bottom:10px}
+.logbox pre{max-height:240px;overflow:auto;font-size:.75rem;white-space:pre-wrap;margin:8px 0 0}

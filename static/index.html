@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swing dashboard</title>
+<link rel="stylesheet" href="/static/vendor/tc.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <h1>Swing dashboard</h1>
+  <nav class="tabs" role="tablist">
+    <button class="tab on" data-tab="scan">Scanner</button>
+    <button class="tab" data-tab="bt">Backtest</button>
+    <button class="tab" data-tab="etf">ETF strategies</button>
+    <button class="tab" data-tab="chart">Chart</button>
+  </nav>
+  <button id="theme" class="ghost" title="Light or dark">◐</button>
+</header>
+
+<main>
+  <!-- shared settings -->
+  <details class="card settings" open>
+    <summary>Settings</summary>
+    <div class="grid">
+      <label>Stocks <select id="universe"></select></label>
+      <label class="wide" id="customWrap" hidden>Your symbols (comma or one per line)<textarea id="custom" rows="2" placeholder="RELIANCE, TCS, NIFTYBEES"></textarea></label>
+      <label>Prices from <select id="source">
+        <option value="upstox">Upstox (free, no login)</option>
+        <option value="yahoo">Yahoo Finance</option>
+        <option value="csv">My CSV folder (Fyers export)</option></select></label>
+      <label class="wide" id="csvWrap" hidden>CSV folder <input id="csv_dir" placeholder="C:\Users\you\Documents\fyers_csv"></label>
+      <label>Years of history <input id="years" type="number" min="1" max="20" step="1"></label>
+      <label>Timeframe <select id="timeframes"><option value="both">Daily and weekly</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
+      <label>Capital ₹ <input id="capital" type="number" min="1000" step="1000"></label>
+      <label>Risk per trade % <input id="risk_pct" type="number" min="0.1" max="5" step="0.1"></label>
+      <label>Max position % of capital <input id="max_pos_pct" type="number" min="1" max="100" step="1"></label>
+      <label>Min turnover, stocks ₹ cr <input id="min_turnover_cr" type="number" min="0" step="1"></label>
+      <label>Min turnover, ETFs ₹ cr <input id="min_turnover_etf_cr" type="number" min="0" step="0.5"></label>
+      <label class="check"><input id="ignore_market" type="checkbox"> Ignore the market rule (NIFTYBEES above its 50 SMA)</label>
+      <label class="check"><input id="refresh" type="checkbox"> Download fresh prices now</label>
+    </div>
+    <div class="setups">
+      <div class="row-head"><b>Setups and patterns</b>
+        <button class="ghost sm" data-sel="all">All</button><button class="ghost sm" data-sel="setup">Setups only</button>
+        <button class="ghost sm" data-sel="pattern">Patterns only</button><button class="ghost sm" data-sel="none">None</button></div>
+      <div id="setupList" class="setup-list"></div>
+    </div>
+  </details>
+
+  <section id="tab-scan" class="pane on">
+    <div class="bar"><button id="runScan" class="primary">Run scanner</button>
+      <span id="mkt" class="muted"></span>
+      <a id="dlScan" class="ghost btnlink" href="/api/download/scan" hidden>Download CSV</a></div>
+    <div class="filters" id="scanFilters" hidden>
+      <label>Status <select id="fStatus"><option value="">All</option><option>BUY NEXT OPEN</option><option>BUY ABOVE</option><option>WATCH</option></select></label>
+      <label>Timeframe <select id="fTf"><option value="">All</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
+      <label>Search <input id="fText" placeholder="symbol or setup"></label>
+    </div>
+    <div class="split">
+      <div class="tablewrap"><table id="scanTable" class="data"></table><p id="scanEmpty" class="muted">Press Run scanner. The first run downloads prices, so it takes a few minutes; later runs only fetch new days.</p></div>
+      <div class="side-chart" id="scanChartHost"></div>
+    </div>
+  </section>
+
+  <section id="tab-bt" class="pane">
+    <div class="bar"><button id="runBt" class="primary">Run backtest</button>
+      <label class="check"><input id="exTarget" type="checkbox" checked> Pattern exit: target</label>
+      <label class="check"><input id="exTrail" type="checkbox" checked> Pattern exit: 20 EMA trail</label>
+      <a id="dlStats" class="ghost btnlink" href="/api/download/stats" hidden>Download results</a>
+      <a id="dlTrades" class="ghost btnlink" href="/api/download/trades" hidden>Download trades</a></div>
+    <p class="muted small">Results are in R (1R = the risk from entry to stop). No brokerage, taxes or slippage. When the stop and target are both hit on one bar, the stop is counted first.</p>
+    <div class="tablewrap"><table id="statTable" class="data"></table></div>
+    <h3 id="tradesHead" hidden>Trades <span class="muted small">(click a row to see it on the chart)</span></h3>
+    <div class="filters" id="btFilters" hidden><label>Setup <select id="fBtSetup"></select></label><label>Search <input id="fBtText" placeholder="symbol"></label></div>
+    <div class="tablewrap tall"><table id="tradeTable" class="data"></table></div>
+  </section>
+
+  <section id="tab-etf" class="pane">
+    <div class="bar"><select id="etfStrat"></select><button id="runEtf" class="primary">Run</button>
+      <a id="dlEtf" class="ghost btnlink" hidden>Download trades</a></div>
+    <p class="muted small">Uses the ETF list in universes/etfs.txt and the capital above. Shows the money value of the account each day.</p>
+    <div id="etfSummary" class="kpis"></div>
+    <canvas id="etfCurve" class="curve" height="260"></canvas>
+    <div class="tablewrap tall"><table id="etfTrades" class="data"></table></div>
+  </section>
+
+  <section id="tab-chart" class="pane">
+    <div class="bar">
+      <input id="cSym" placeholder="Symbol, e.g. RELIANCE" size="18">
+      <select id="cTf"><option value="daily">Daily</option><option value="weekly">Weekly</option></select>
+      <select id="cSetup"><option value="">No setup lines</option></select>
+      <label class="check"><input id="cTrades" type="checkbox" checked> Show backtest trades</label>
+      <button id="cGo" class="primary">Show</button>
+    </div>
+    <div id="mainChartHost"></div>
+  </section>
+
+  <details class="card logbox"><summary>Log</summary><pre id="log"></pre></details>
+</main>
+
+<template id="chartTpl">
+  <div class="tc-wrap">
+    <div class="chart-head"><b class="c-title"></b><span class="muted c-sub"></span>
+      <span class="spacer"></span>
+      <button class="ghost sm" data-act="zout">−</button><button class="ghost sm" data-act="zin">+</button>
+      <button class="ghost sm" data-act="reset">Reset</button><button class="ghost sm" data-act="log">Log</button></div>
+    <div class="tc-readout"></div>
+    <div class="tc-body">
+      <div class="draw-side"></div>
+      <div class="tc-stage">
+        <canvas class="tc-canvas" tabindex="0"></canvas>
+        <div class="draw-float" hidden></div>
+      </div>
+    </div>
+    <p class="draw-status" aria-live="polite"></p>
+  </div>
+</template>
+
+<script src="/static/vendor/tanmoy-chart.js"></script>
+<script src="/static/vendor/tanmoy-draw-more.js"></script>
+<script src="/static/vendor/tanmoy-draw.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

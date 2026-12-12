@@ -1,4 +1,6 @@
-node_modules/
-.next/
-.env.local
-.vercel
+.venv/
+__pycache__/
+*.pyc
+data_cache/
+scans/
+.pytest_cache/
