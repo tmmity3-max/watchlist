@@ -36,6 +36,8 @@ JOBS: dict[str, dict] = {}
 # (no background jobs), downloads go to /tmp, and one run is capped at MAX_HOSTED symbols.
 HOSTED = bool(os.environ.get("VERCEL"))
 MAX_HOSTED = int(os.environ.get("SWING_MAX_SYMBOLS", "120"))
+# The website page splits a bigger list into batches of this size and runs them one after another.
+BATCH_HOSTED = min(MAX_HOSTED, int(os.environ.get("SWING_BATCH_SYMBOLS", "100")))
 
 DEFAULTS = {"universe": "nifty50+etf", "custom": "", "source": "upstox", "csv_dir": "", "years": 5,
             "capital": 500000, "risk_pct": 1.0, "max_pos_pct": 20.0, "ignore_market": False,
@@ -82,16 +84,21 @@ def params(o) -> dict:
             "min_turnover_etf_cr": float(o["min_turnover_etf_cr"])}
 
 
+def clean_symbols(lst) -> list[str]:
+    return [s for s in dict.fromkeys(str(x).strip().upper().replace(".NS", "") for x in (lst or [])) if s]
+
+
 def get_data(o, log, symbols=None):
-    syms = symbols or D.universe(o["universe"], o.get("custom", ""), log=log)
+    # "symbols" in the request is one batch of a bigger list that the website page splits up.
+    syms = symbols or clean_symbols(o.get("symbols")) or D.universe(o["universe"], o.get("custom", ""), log=log)
     if not syms:
         raise ValueError("The symbol list is empty.")
     if HOSTED:
         if o["source"] == "csv":
             raise ValueError("The website can't read a folder on your computer. Pick Upstox or Yahoo, or run the dashboard on your PC.")
         if len(syms) > MAX_HOSTED:
-            raise ValueError(f"The website version takes up to {MAX_HOSTED} symbols per run (you picked {len(syms)}). "
-                             "Use Nifty 50 + ETFs or your own list, or run the dashboard on your PC for Nifty 500.")
+            raise ValueError(f"The website version takes up to {MAX_HOSTED} symbols per request (this one had {len(syms)}). "
+                             "Reload the page so it can split the list into batches.")
     key = (o["source"], o.get("csv_dir", ""), float(o["years"]))
     with LOCK:
         have = STATE["data"] if STATE["key"] == key else {}
@@ -182,7 +189,8 @@ def do_backtest(o, log):
     log(f"Done: {len(T)} trades.")
     keep = ["symbol", "timeframe", "setup", "setup_name", "signal_date", "entry_date", "entry", "stop", "target",
             "exit_date", "exit", "R", "bars", "status", "reason"]
-    return {"stats": records(S), "trades": records(T[[c for c in keep if c in T.columns]] if len(T) else T)}
+    return {"stats": records(S), "trades": records(T[[c for c in keep if c in T.columns]] if len(T) else T),
+            "symbols": len(syms), "market_ok": market_ok(data)}
 
 
 def do_etf(o, log):
@@ -210,7 +218,21 @@ def index():
 def meta():
     return {"catalog": R.catalog(), "defaults": DEFAULTS, "etf_strategies": E.STRATEGIES,
             "hosted": HOSTED, "max_symbols": MAX_HOSTED if HOSTED else None,
+            "batch_size": BATCH_HOSTED if HOSTED else None,
             "universes": ["nifty50+etf", "nifty50", "nifty500", "etf", "custom"]}
+
+
+@app.post("/api/universe")
+def api_universe(body: dict):
+    """The symbols in a list (Nifty 500 comes from NSE), so the website page can scan it in batches."""
+    o = opts(body)
+    try:
+        syms = D.universe(o["universe"], o.get("custom", ""), log=lambda m: None)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Could not get the list of symbols: {e}")
+    if not syms:
+        raise HTTPException(400, "The symbol list is empty.")
+    return {"symbols": syms}
 
 
 @app.post("/api/scan")

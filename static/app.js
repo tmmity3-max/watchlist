@@ -64,12 +64,12 @@
     if (META.hosted) {
       $("#source").innerHTML = '<option value="upstox">Upstox (free, no login)</option>';
       const n = document.createElement("p"); n.className = "muted small";
-      n.textContent = `Website version: up to ${META.max_symbols} symbols per run, prices come from Upstox, and nothing is kept between visits (downloads go to your browser). For Nifty 500 or your own CSV files, run it on your PC.`;
+      n.textContent = `Website version: prices come from Upstox, a big list like Nifty 500 runs in batches of ${META.batch_size || META.max_symbols} (a few minutes), and nothing is kept between visits (downloads go to your browser). For your own CSV files, run it on your PC.`;
       $(".settings .grid").before(n);
     }
     applySettings(META.defaults);
     try { applySettings(JSON.parse(localStorage.getItem(SAVE) || "{}")); } catch (e) { /* ignore */ }
-    if (META.hosted) { $("#source").value = "upstox"; $("#csvWrap").hidden = true; if ($("#universe").value === "nifty500") $("#universe").value = "nifty50+etf"; }
+    if (META.hosted) { $("#source").value = "upstox"; $("#csvWrap").hidden = true; }
     $$(".settings input, .settings select, .settings textarea").forEach((el) => el.addEventListener("change", () => {
       $("#customWrap").hidden = $("#universe").value !== "custom"; $("#csvWrap").hidden = $("#source").value !== "csv"; saveSettings();
     }));
@@ -77,23 +77,106 @@
   }
 
   // ---------- jobs
-  async function runJob(url, body, btn) {
+  // One request to the server. On the PC it starts a job and the page polls it; the website answers at once.
+  async function callJob(url, body) {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const text = await r.text();
+    let first;
+    try { first = JSON.parse(text); } catch (e) { throw new Error(`the server answered ${r.status} ${r.statusText || ""}`.trim() + (r.status === 504 ? " (it took longer than the 5-minute limit)" : "")); }
+    if (!r.ok) throw new Error(first.detail || `the server answered ${r.status}`);
+    if (first.done) { (first.log || []).forEach(log); if (first.error) throw new Error(first.error); return first.result; }
+    const job = first.job;
+    let since = 0;
+    for (;;) {
+      await new Promise((res) => setTimeout(res, 700));
+      const j = await (await fetch(`/api/job/${job}?since=${since}`)).json();
+      j.log.forEach(log); since = j.next;
+      if (j.done) { if (j.error) throw new Error(j.error); return j.result; }
+    }
+  }
+
+  // The website takes a limited number of symbols per request, so a bigger list (like Nifty 500) is sent in
+  // batches, one after another. A batch that fails is tried once more; if it fails again its symbols are listed
+  // as failed and the other batches still run. merge() joins the results of the batches into one.
+  const fmtTime = (ms) => { const s = Math.round(ms / 1000); return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`; };
+  async function runBatches(url, body, btn, verb, merge) {
+    const r = await fetch("/api/universe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ universe: body.universe, custom: body.custom }) });
+    const u = await r.json().catch(() => ({}));
+    if (!r.ok || !u.symbols) throw new Error(u.detail || `could not get the list of symbols (${r.status})`);
+    const all = u.symbols, n = Math.max(1, Math.min(META.batch_size || 100, META.max_symbols || 100));
+    if (all.length <= n) return merge([await callJob(url, Object.assign({}, body, { symbols: all }))], []);
+    const parts = [];
+    for (let i = 0; i < all.length; i += n) parts.push(all.slice(i, i + n));
+    log(`${all.length} symbols, so the website runs them in ${parts.length} batches of up to ${n}.`);
+    const b = Object.assign({}, body), results = [], failed = [], t0 = Date.now();
+    let marketDone = false;
+    for (let k = 0; k < parts.length; k++) {
+      const label = `${k * n + 1}–${k * n + parts[k].length} of ${all.length}`;
+      btn.textContent = `${verb} ${label} ...`; log(`${verb} ${label} ...`);
+      let res = null;
+      for (let attempt = 1; attempt <= 2 && !res; attempt++) {
+        try { res = await callJob(url, Object.assign({}, b, { symbols: parts[k] })); }
+        catch (e) { log(`  Batch ${label} failed: ${e.message}.` + (attempt === 1 ? " Trying it once more ..." : " Skipping it.")); }
+      }
+      if (!res) { failed.push(...parts[k]); continue; }
+      results.push(res);
+      if (!marketDone) {   // the market rule is decided by the first batch that runs, and kept for the others
+        marketDone = true;
+        if (!res.market_ok && !b.ignore_market) { b.ignore_market = true; log("  NIFTYBEES could not be loaded, so the market rule is off for every batch."); }
+      }
+    }
+    log(`Finished ${parts.length} batches in ${fmtTime(Date.now() - t0)}.` + (failed.length ? ` ${failed.length} symbols failed: ${failed.join(", ")}` : ""));
+    if (!results.length) throw new Error("every batch failed");
+    return merge(results, failed);
+  }
+
+  async function runJob(url, body, btn, batch) {
     btn.disabled = true; const label = btn.textContent; btn.textContent = "Working ...";
     $(".logbox").open = true; log(`--- ${new Date().toLocaleTimeString()} ${label}`);
     try {
-      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const first = await r.json();
-      if (first.done) { (first.log || []).forEach(log); if (first.error) throw new Error(first.error); return first.result; }   // the website answers at once
-      const job = first.job;
-      let since = 0;
-      for (;;) {
-        await new Promise((res) => setTimeout(res, 700));
-        const j = await (await fetch(`/api/job/${job}?since=${since}`)).json();
-        j.log.forEach(log); since = j.next;
-        if (j.done) { if (j.error) throw new Error(j.error); return j.result; }
-      }
+      if (batch && META.hosted) return await runBatches(url, body, btn, batch.verb, batch.merge);
+      return await callJob(url, body);
     } catch (e) { log("Error: " + e.message); alert("Something went wrong: " + e.message + "\nSee the log at the bottom."); return null; }
     finally { btn.disabled = false; btn.textContent = label; }
+  }
+
+  const firstMarket = (results) => (results.find((x) => x.market_ok) || {}).market_ok || null;
+  function mergeScans(results, failed) {
+    if (results.length === 1 && !failed.length) return results[0];
+    return {
+      rows: results.flatMap((x) => x.rows || []), symbols: results.reduce((a, x) => a + (x.symbols || 0), 0),
+      last_bar: results.map((x) => x.last_bar).filter(Boolean).sort().pop() || null, market_ok: firstMarket(results), failed,
+    };
+  }
+  // The results table of a backtest, worked out again from the trades of all batches (same sums as the server).
+  function statsFromTrades(trades) {
+    const order = {}; (META.catalog || []).forEach((c, i) => order[c.id] = i);
+    const groups = new Map();
+    for (const t of trades) { const k = t.setup + "|" + t.timeframe; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); }
+    const r1 = (v) => Math.round(v * 10) / 10, r2 = (v) => Math.round(v * 100) / 100;
+    const out = [];
+    for (const g of groups.values()) {
+      const t0 = g[0], closed = g.filter((t) => t.status === "closed"), open = g.length - closed.length;
+      const row = { setup: t0.setup, setup_name: t0.setup_name, timeframe: t0.timeframe };
+      if (!closed.length) Object.assign(row, { trades: 0, win_rate: null, avg_R: null, total_R: 0, profit_factor: null, max_dd_R: 0, avg_bars: null, open });
+      else {
+        const r = closed.map((t) => t.R || 0), sum = r.reduce((a, v) => a + v, 0);
+        const pos = r.filter((v) => v > 0).reduce((a, v) => a + v, 0), neg = -r.filter((v) => v < 0).reduce((a, v) => a + v, 0);
+        let eq = 0, peak = 0, dd = 0;
+        closed.slice().sort((a, b) => String(a.exit_date).localeCompare(String(b.exit_date))).forEach((t) => { eq += t.R || 0; peak = Math.max(peak, eq); dd = Math.max(dd, peak - eq); });
+        Object.assign(row, { trades: closed.length, win_rate: r1(100 * r.filter((v) => v > 0).length / r.length), avg_R: r2(sum / r.length), total_R: r1(sum),
+          profit_factor: neg > 0 ? r2(pos / neg) : null, max_dd_R: r1(dd), avg_bars: r1(closed.reduce((a, t) => a + (t.bars || 0), 0) / closed.length), open });
+      }
+      row.symbols_traded = new Set(g.map((t) => t.symbol)).size;
+      out.push(row);
+    }
+    const key = (s) => { const base = s.setup.replace(/_trail$/, ""); return (order[base] ?? 999) * 2 + (s.setup.endsWith("_trail") ? 1 : 0); };
+    return out.sort((a, b) => key(a) - key(b) || a.timeframe.localeCompare(b.timeframe));
+  }
+  function mergeBacktests(results, failed) {
+    if (results.length === 1 && !failed.length) return results[0];
+    const trades = results.flatMap((x) => x.trades || []);
+    return { trades, stats: statsFromTrades(trades), symbols: results.reduce((a, x) => a + (x.symbols || 0), 0), failed };
   }
 
   // ---------- tables
@@ -130,11 +213,11 @@
   ["#fStatus", "#fTf", "#fText"].forEach((s) => $(s).addEventListener("input", drawScan));
 
   $("#runScan").onclick = async () => {
-    const res = await runJob("/api/scan", readSettings(), $("#runScan"));
+    const res = await runJob("/api/scan", readSettings(), $("#runScan"), { verb: "Scanning", merge: mergeScans });
     if (!res) return;
     SCAN = res.rows.map((r, i) => Object.assign(r, { __i: i }));
     const m = res.market_ok;
-    $("#mkt").innerHTML = `${res.symbols} symbols, last bar ${esc(res.last_bar || "?")}. ` + (m ? `Market: NIFTYBEES ${nf2.format(m.close)} is <b class="${m.ok ? "pos" : "neg"}">${m.ok ? "above" : "below"}</b> its 50 SMA (${nf2.format(m.sma50)}).` : "");
+    $("#mkt").innerHTML = `${res.symbols} symbols, last bar ${esc(res.last_bar || "?")}. ` + (res.failed && res.failed.length ? `<b class="neg">${res.failed.length} symbols failed</b> (listed in the log). ` : "") + (m ? `Market: NIFTYBEES ${nf2.format(m.close)} is <b class="${m.ok ? "pos" : "neg"}">${m.ok ? "above" : "below"}</b> its 50 SMA (${nf2.format(m.sma50)}).` : "");
     $("#dlScan").hidden = !SCAN.length; $("#scanFilters").hidden = !SCAN.length;
     drawScan();
     if (SCAN.length) openScanRow(0);
@@ -200,7 +283,7 @@
   $("#runBt").onclick = async () => {
     const body = readSettings();
     body.pattern_exits = [$("#exTarget").checked && "target", $("#exTrail").checked && "trail"].filter(Boolean);
-    const res = await runJob("/api/backtest", body, $("#runBt"));
+    const res = await runJob("/api/backtest", body, $("#runBt"), { verb: "Backtesting", merge: mergeBacktests });
     if (!res) return;
     STATS = res.stats; TRADES = res.trades.map((r, i) => Object.assign(r, { __i: i }));
     table($("#statTable"), STATS.map((r, i) => Object.assign(r, { __i: i })), [

@@ -44,10 +44,14 @@ and a position no bigger than 20% of capital. You can change all of these on the
 The repo is linked to Vercel, so every push to main is published at your Vercel address. The website runs the
 same code with a few limits, because Vercel runs it as a short-lived server with no disk of its own:
 
-- Prices come from Upstox only, up to 120 symbols per run (Nifty 50 + ETFs or your own list). Nifty 500 and
-  your CSV folder only work on your PC.
+- Prices come from Upstox only. Your CSV folder only works on your PC.
+- The server takes up to 120 symbols per request, so the page sends a bigger list (Nifty 500 has about 517
+  with the ETFs) in batches of 100, one after another, and joins the results into one table and one CSV. The
+  log shows each batch ("Scanning 101–200 of 517"). A batch that fails is tried once more; if it fails again,
+  its symbols are listed in the log and the other batches still run. Backtests are batched the same way, and
+  the results table is worked out again from all the trades.
 - Each run downloads fresh prices unless the server is still warm from a recent run, so the first scan of the
-  day takes longer. A run that takes more than 5 minutes is stopped by Vercel.
+  day takes longer. One batch that takes more than 5 minutes is stopped by Vercel.
 - Nothing is kept between visits: use the Download buttons to keep results.
 - There is no login yet, so anyone who has the address can open the page and run scans.
 
