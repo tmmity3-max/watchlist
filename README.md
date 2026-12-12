@@ -19,7 +19,7 @@ A private web page on your own computer that scans Indian stocks and ETFs for th
 Setups: 44 MA pullback, 2MA first pullback, 44 MA Blast, RSI Highway, Weekly trap, Momentum burst, Qullamaggie
 base breakout, O'Neil new high, Stage 2 weekly (weekly only), range contraction after a 6.5% day, delayed episodic
 pivot, swing-high break, EMA ribbon pullback, Supertrend + 200 EMA, Darvas box.
-Patterns: rectangle, ascending triangle, symmetrical triangle, falling wedge, trendline breakout, trendline
+Patterns: rectangle, ascending triangle, symmetrical triangle, falling wedge, falling channel, trendline breakout, trendline
 breakout with retest, flag, cup with handle, double bottom, inverse head and shoulders. Each pattern is tested
 twice: with its measured target, and with a 20 EMA trailing exit.
 
@@ -28,6 +28,13 @@ on weekly bars). It runs to a later, lower swing high, and no close since the ma
 several lines fit, the one touching the most swing highs wins. Once a close breaks every line from the major
 high, that fall is over: a new line can only start from a swing high made after the break, never from a smaller
 high inside the fall that just broke out.
+
+The falling channel has a falling upper line through lower highs and a parallel lower line through lower
+lows (a wedge's lines converge; a channel's do not). Each line needs at least two touches, spread over at least
+30% of the channel, and the channel must fall by at least half its width. The stop is the last low on the lower
+line and the target is the breakout level plus the channel width. On the chart the upper line is orange and,
+for channels, wedges and triangles, the lower line is purple. Scanner notes say how many times each line was
+touched.
 
 Rules from the document that apply to all setups: NIFTYBEES must close above its 50 SMA (you can switch this
 off), average turnover of at least ₹10 crore for stocks and ₹1 crore for ETFs, risk 1% of capital per trade,

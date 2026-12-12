@@ -132,6 +132,53 @@ def test_cgcl_no_second_breakout_from_a_lower_high():
     assert patterns._tline_fit(x, n) is None
 
 
+def channel(top0=220.0, drop=0.15, width=0.08, legs=4, leg=12):
+    """Uptrend, then a falling channel: zig-zag between two parallel falling lines, ending near the bottom."""
+    pts, b = [(0, top0)], 0
+    n = 2 * legs * leg
+    for k in range(1, 2 * legs + 1):
+        b += leg
+        up = top0 * (1 - drop * b / n)
+        pts.append((b, up * (1 - width) if k % 2 else up))
+    pre = uptrend(260, 100, top0)[:-1] + path(pts)
+    return pre
+
+
+def test_falling_channel_found_with_parallel_lines():
+    pre = channel()
+    g = patterns.g_chan(ctx(frame(pre)), len(pre))
+    assert g, "no channel"
+    su, sl = g["line"]["slope"], g["lower"]["slope"]
+    assert su < 0 and su == sl, g
+    assert g["touches"] >= 2 and g["touches_low"] >= 2, g
+    assert abs(g["start"] - 259) <= 2, g
+    assert g["target"] > g["level"] > g["stop"], g
+
+
+def test_falling_channel_breakout_fires_on_breakout_day():
+    pre = channel()
+    g = patterns.g_chan(ctx(frame(pre)), len(pre))
+    lvl = patterns.lv(g["line"], len(pre))
+    bo = len(pre)
+    closes = pre + [lvl * 1.03, lvl * 1.04, lvl * 1.05]
+    x = ctx(frame(closes, big=[bo]))
+    sigs = [s for s in patterns.breakout_signals(x, "p_chan") if s.i >= 260]
+    assert sigs and sigs[0].i == bo, [s.i for s in sigs]
+    assert "lower" in sigs[0].info and "touched" in sigs[0].info["note"], sigs[0].info
+
+
+def test_falling_channel_not_found_in_wedge_or_flat_range():
+    # wedge: highs fall fast, lows almost flat, lines converge
+    w = uptrend(260, 100, 220)[:-1] + path([(0, 220), (12, 180), (24, 205), (36, 178), (48, 192), (60, 176),
+                                            (72, 184), (84, 175)])
+    g = patterns.g_chan(ctx(frame(w)), len(w))
+    assert g is None or abs(g["lower"]["slope"]) > 0.5 * abs(g["line"]["slope"]), g
+    # flat range: no fall at all
+    r = uptrend(260, 100, 220)[:-1] + path([(0, 220), (12, 195), (24, 220), (36, 195), (48, 220), (60, 195),
+                                            (72, 219), (84, 196)])
+    assert patterns.g_chan(ctx(frame(r)), len(r)) is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -126,6 +126,68 @@ def g_wedge(x, i):
     return _converging(x, i, "wedge")
 
 
+# ---------------------------------------------------------------- falling (descending) channel
+CH_MIN, CH_MAX = 20, 120                    # channel length in bars
+CH_TOL = 0.15                               # a touch is within this share of the channel width of its line
+CH_SPREAD = 0.3                             # first and last touch on each line this share of the length apart
+
+
+def g_chan(x: Ctx, i: int):
+    """Falling channel: lower highs along a falling upper line and lower lows along a parallel lower line.
+
+    Upper line: through two confirmed swing highs a < b (b one of the last three), falling, with no close
+    more than 1% above it from a to bar i - 1. Lower line: the same slope, through the lowest low under the
+    upper line since a. Unlike a falling wedge the two lines do not converge: at least two swing lows must sit
+    near the lower line (within 15% of the channel width) and at least two swing highs near the upper
+    one, and on each line the first and last touch are at least 30% of the channel length apart. The channel
+    must fall by at least half its width over its length, or it is a flat range (rectangle).
+    Among the fits, the one with the most touches wins, then the longer one.
+    Stop: the last swing low near the lower line. Target: the breakout level plus the channel width.
+    """
+    A = x.A
+    h, l, c = A["high"], A["low"], A["close"]
+    ph, pl = _conf(x.piv3[0], i, 3), _conf(x.piv3[1], i, 3)
+    ph, pl = ph[ph >= i - CH_MAX], pl[pl >= i - CH_MAX]
+    if len(ph) < 2 or len(pl) < 2:
+        return None
+    best, key = None, None
+    for b in ph[::-1][:3]:
+        for a in ph[ph < b][::-1]:
+            if b - a < 8 or not CH_MIN <= i - a <= CH_MAX or h[a] <= h[b]:
+                continue
+            su = (h[b] - h[a]) / (b - a)
+            U = _line(a, h[a], su)
+            t = np.arange(a, i)
+            uv = h[a] + su * (t - a)
+            if (c[a:i] > uv * 1.01).any():
+                continue
+            off = float((l[a:i] - uv).min())               # lower line = upper line + off (off < 0)
+            width = -off
+            if not 0.04 <= width / lv(U, i) <= 0.30:
+                continue
+            if -su * (i - a) < 0.5 * width:
+                continue
+            lows = pl[(pl > a) & (pl < i)]
+            near_lo = lows[l[lows] <= h[a] + su * (lows - a) + off + CH_TOL * width]
+            highs = ph[ph >= a]
+            near_hi = highs[h[highs] >= h[a] + su * (highs - a) - CH_TOL * width]
+            if len(near_lo) < 2 or len(near_hi) < 2:
+                continue
+            span = CH_SPREAD * (i - a)                 # touches spread out, not one dip counted twice
+            if near_lo[-1] - near_lo[0] < span or near_hi[-1] - near_hi[0] < span:
+                continue
+            k = (len(near_lo) + len(near_hi), i - a)
+            if key is None or k > key:
+                key = k
+                best = (a, U, off, width, int(near_lo[-1]), len(near_hi), len(near_lo))
+    if not best:
+        return None
+    a, U, off, width, last_lo, nh, nl = best
+    Lo = _line(a, h[a] + off, U["slope"])
+    return {"line": U, "lower": Lo, "stop": float(l[last_lo]), "target": float(lv(U, i) + width),
+            "start": int(a), "level": float(lv(U, i)), "touches": nh, "touches_low": nl}
+
+
 # ---------------------------------------------------------------- down trendline (KedArc)
 TL_LOOK = {"daily": 250, "weekly": 104}     # how far back (bars) to look for the high the decline started from
 TL_GAP = 5                                  # bars between the two anchors at least
@@ -333,6 +395,7 @@ PATTERNS = {
     "p_asc": ("Ascending triangle", g_asc),
     "p_sym": ("Symmetrical triangle", g_sym),
     "p_wedge": ("Falling wedge", g_wedge),
+    "p_chan": ("Falling channel", g_chan),
     "p_tline": ("Down trendline breakout (KedArc)", g_tline),
     "p_tline_rt": ("Down trendline breakout, retest entry", g_tline),
     "p_flag": ("Bull flag / pennant", g_flag),
@@ -349,10 +412,21 @@ def _momentum_day(A, i) -> bool:
             and vm[i] == vm[i] and v[i] >= 1.5 * vm[i])
 
 
+def _touch_note(g) -> str:
+    s = f"line touched {g['touches']}x"
+    if g.get("touches_low"):
+        s = f"upper line touched {g['touches']}x, lower {g['touches_low']}x"
+    return s
+
+
 def _make(name, i, g, trail: bool, x: Ctx):
     lvl = lv(g["line"], i)
-    common = dict(mode="open", gap_skip_atr=1.0, fail_level=lvl, fail_bars=5,
-                  info={"level": round(lvl, 2), "start": g.get("start"), "line": g["line"]})
+    info = {"level": round(lvl, 2), "start": g.get("start"), "line": g["line"]}
+    if g.get("lower"):
+        info["lower"] = g["lower"]
+    if g.get("touches"):
+        info["note"] = _touch_note(g)
+    common = dict(mode="open", gap_skip_atr=1.0, fail_level=lvl, fail_bars=5, info=info)
     if name.startswith("p_tline"):
         s = Signal(i, name, stop_atr=2.0, target_r=2.0, time_exit=60, **common)
     else:
@@ -422,5 +496,6 @@ def watch(x: Ctx, name: str):
     stop = g["stop"] * 0.995 if g["stop"] == g["stop"] else lvl - 2 * A["atr"][i]
     return {"level": float(lvl), "stop": float(min(stop, lvl - 0.5 * A["atr"][i])),
             "target": float(g["target"]) if g["target"] == g["target"] else None,
-            "line": g["line"], "start": g.get("start"),
-            "note": "close above the line" + ("" if name == "p_tline" else " on 1.5x volume, strong green candle")}
+            "line": g["line"], "lower": g.get("lower"), "start": g.get("start"),
+            "note": "close above the line" + ("" if name == "p_tline" else " on 1.5x volume, strong green candle")
+                    + (f" ({_touch_note(g)})" if g.get("touches") else "")}

@@ -115,7 +115,8 @@ def scan(data, syms, setup_ids, tfs, params, log=print) -> pd.DataFrame:
                     tgt = w.get("target") or entry + 2 * (entry - stop)
                     tgt = max(tgt, entry + 2 * (entry - stop))
                     rows.append(_row(sym, tf, sid, "WATCH", x.df.index[n - 1], entry, stop, tgt, cap, risk, mpos, A, n,
-                                     {"note": w.get("note", ""), "line": w.get("line"), "start": w.get("start")}))
+                                     {"note": w.get("note", ""), "line": w.get("line"), "lower": w.get("lower"),
+                                      "start": w.get("start")}))
     df = pd.DataFrame(rows)
     if len(df):
         order = {"BUY NEXT OPEN": 0, "BUY ABOVE": 1, "WATCH": 2}
@@ -135,7 +136,7 @@ def _row(sym, tf, sid, st, d, entry, stop, tgt, cap, risk, mpos, A, n, info):
         "risk_per_share": round(float(r), 2), "risk_pct": round(100 * r / entry, 1),
         "reward_R": round((tgt - entry) / r, 1) if tgt is not None and r > 0 else None,
         "qty": q, "position_value": round(q * entry), "note": (info or {}).get("note", ""),
-        "_info": {k: v for k, v in (info or {}).items() if k in ("line", "start", "level", "box_top", "box_bottom",
+        "_info": {k: v for k, v in (info or {}).items() if k in ("line", "lower", "start", "level", "box_top", "box_bottom",
                                                                   "base_high", "second_bottom")},
     }
 
@@ -220,12 +221,13 @@ def chart(data, sym, tf, params, setup_id=None, trades=None, level_row=None):
         if isnum(level_row.get("target")):
             levels.append({"price": level_row["target"], "color": "#16A34A", "label": "Target"})
         info = level_row.get("_info") or {}
-        g = info.get("line")
-        if g and info.get("start") is not None:
-            i0 = int(info["start"])
-            i1 = n + 2
-            segs.append({"i0": i0, "p0": g["p0"] + g["slope"] * (i0 - g["a0"]), "i1": i1,
-                         "p1": g["p0"] + g["slope"] * (i1 - g["a0"]), "color": "#F59E0B"})
+        if info.get("start") is not None:
+            i0, i1 = int(info["start"]), n + 2
+            for key, color in (("line", "#F59E0B"), ("lower", "#A855F7")):
+                g = info.get(key)
+                if g:
+                    segs.append({"i0": i0, "p0": g["p0"] + g["slope"] * (i0 - g["a0"]), "i1": i1,
+                                 "p1": g["p0"] + g["slope"] * (i1 - g["a0"]), "color": color})
     return {
         "symbol": sym, "interval": "1wk" if tf == "weekly" else "1d",
         "d": [str(t.date()) for t in df.index],
