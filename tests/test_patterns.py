@@ -72,6 +72,44 @@ def test_falling_trendline_breakout_fires_once_on_the_cross():
     assert days and days[0] == bo, days
 
 
+def path(points):
+    """Closes through (bar, price) way points, straight lines in between."""
+    out = []
+    for (b0, p0), (b1, p1) in zip(points, points[1:]):
+        out += list(np.linspace(p0, p1, b1 - b0, endpoint=False))
+    return out + [points[-1][1]]
+
+
+def test_trendline_starts_from_the_major_high():
+    # like CGCL early 2026: a peak near 285, a fall, then lower highs along one line
+    # (265, 245, 232) and a close above it. The line must start at the 285 peak,
+    # not at the two most recent small highs.
+    pre = uptrend(260, 60, 230) + path([(0, 230), (25, 285), (40, 245), (55, 265), (70, 228),
+                                          (85, 245), (95, 222), (105, 232), (120, 212), (126, 216)])[1:]
+    peak = 260 + 25 - 1
+    x0 = ctx(frame(pre))
+    g = patterns.g_tline(x0, len(pre))
+    assert g and abs(g["start"] - peak) <= 1, (g, peak)
+    lvl = patterns.lv(g["line"], len(pre))
+    closes = pre + [lvl * 1.02, lvl * 1.03, lvl * 1.04]
+    x = ctx(frame(closes))
+    sigs = [s for s in patterns.breakout_signals(x, "p_tline") if s.i >= 260]
+    assert sigs and sigs[0].i == len(pre), [s.i for s in sigs]
+    assert abs(sigs[0].info["start"] - peak) <= 1, sigs[0].info
+
+
+def test_trendline_cache_matches_a_fresh_fit():
+    rng = np.random.default_rng(7)
+    c = 100 * np.exp(np.cumsum(rng.normal(0.0004, 0.018, 900)))
+    x = ctx(frame(c))
+    for i in range(60, x.n + 1):
+        g = patterns.g_tline(x, i)
+        f = patterns._tline_fit(x, i)
+        assert (g is None) == (f is None), i
+        if g:
+            assert g["start"] == f["a"] and abs(g["line"]["slope"] - f["slope"]) < 1e-12, i
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -127,19 +127,74 @@ def g_wedge(x, i):
 
 
 # ---------------------------------------------------------------- down trendline (KedArc)
+TL_LOOK = {"daily": 250, "weekly": 104}     # how far back (bars) to look for the high the decline started from
+TL_GAP = 5                                  # bars between the two anchors at least
+
+
+def _tline_fit(x: Ctx, i: int):
+    """The down trendline as of bar i (using bars before i), or None.
+
+    First anchor: the major swing high of the decline. Candidates are the confirmed swing highs of the last
+    TL_LOOK bars that no later high goes above (the highest of them first, then later and lower ones).
+    Second anchor: a later, lower swing high such that no close since the first anchor is above the line.
+    Among those lines the one touching the most swing highs wins, then the longer one, then the flatter one.
+    If every line from the major high has already been broken by a close, the next candidate high is tried,
+    so after a broken trendline the newer, smaller downtrend is used.
+    """
+    A = x.A
+    h, c, at = A["high"], A["close"], A["atr"]
+    lo = max(0, i - TL_LOOK.get(x.tf, 250))
+    ph = _conf(x.piv5[0], i, 5)
+    ph = ph[ph >= lo]
+    if len(ph) < 2:
+        return None
+    # highest high after each swing high, up to bar i - 1
+    seg = h[lo:i]
+    after = np.r_[np.maximum.accumulate(seg[::-1])[::-1][1:], -np.inf]
+    anchors = [a for a in ph if h[a] >= after[a - lo]]
+    for a in anchors:
+        bs = ph[(ph > a) & (ph - a >= TL_GAP)]
+        if not len(bs):
+            continue
+        t = np.arange(a + 1, i)
+        s_min = np.max((c[a + 1:i] - h[a]) / (t - a)) if len(t) else -np.inf
+        sl = (h[bs] - h[a]) / (bs - a)
+        ok = (sl < 0) & (sl >= s_min - 1e-12)
+        if not ok.any():
+            continue
+        later = ph[ph > a]
+        tol = np.where(at[later] == at[later], 0.25 * at[later], 0.01 * h[later])
+        best, key = None, None
+        for s in np.unique(sl[ok]):
+            near = h[later] >= h[a] + s * (later - a) - tol
+            k = (int(near.sum()), int(later[near].max() - a) if near.any() else 0, float(s))
+            if key is None or k > key:
+                best, key = s, k
+        return {"a": int(a), "slope": float(best), "touches": key[0] + 1}
+    return None
+
+
 def g_tline(x: Ctx, i: int):
     A = x.A
     h, c = A["high"], A["close"]
-    ph = _conf(x.piv5[0], i, 5)
-    if len(ph) < 2:
+    # The fit only changes when a new swing high is confirmed, the line is broken or its high leaves the
+    # look-back window, so it is kept between bars to keep backtests fast.
+    cache = x.__dict__.setdefault("_tline", {})
+    npiv = int(np.searchsorted(x.piv5[0], i - 1 - 5, side="right"))
+    fit = None
+    hit = cache.get("i") == i - 1 and cache.get("npiv") == npiv
+    if hit and cache["fit"] is not None:
+        f = cache["fit"]
+        lvl = h[f["a"]] + f["slope"] * (i - 1 - f["a"])
+        hit = c[i - 1] <= lvl and f["a"] >= i - TL_LOOK.get(x.tf, 250)
+    fit = cache["fit"] if hit else _tline_fit(x, i)
+    cache.update(i=i, npiv=npiv, fit=fit)
+    if fit is None:
         return None
-    a, b = ph[-2], ph[-1]
-    if not (h[b] < h[a] and b - a >= 5):
-        return None
-    g = _line(a, h[a], (h[b] - h[a]) / (b - a))
-    if not _no_close_above(c, g, b + 1, i - 1):
-        return None
-    return {"line": g, "stop": float("nan"), "target": float("nan"), "start": int(a), "level": float(lv(g, i))}
+    a = fit["a"]
+    g = _line(a, h[a], fit["slope"])
+    return {"line": g, "stop": float("nan"), "target": float("nan"), "start": int(a), "level": float(lv(g, i)),
+            "touches": fit["touches"]}
 
 
 # ---------------------------------------------------------------- bull flag / pennant
