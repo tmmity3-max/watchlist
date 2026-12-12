@@ -25,8 +25,9 @@ twice: with its measured target, and with a 20 EMA trailing exit.
 
 The down trendline starts from the major high of the fall: the highest swing high of the last year (two years
 on weekly bars). It runs to a later, lower swing high, and no close since the major high may be above it. When
-several lines fit, the one touching the most swing highs wins. If every line from the major high has already
-been broken, the next lower high is used.
+several lines fit, the one touching the most swing highs wins. Once a close breaks every line from the major
+high, that fall is over: a new line can only start from a swing high made after the break, never from a smaller
+high inside the fall that just broke out.
 
 Rules from the document that apply to all setups: NIFTYBEES must close above its 50 SMA (you can switch this
 off), average turnover of at least ₹10 crore for stocks and ₹1 crore for ETFs, risk 1% of capital per trade,

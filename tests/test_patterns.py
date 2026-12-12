@@ -99,15 +99,37 @@ def test_trendline_starts_from_the_major_high():
 
 
 def test_trendline_cache_matches_a_fresh_fit():
-    rng = np.random.default_rng(7)
-    c = 100 * np.exp(np.cumsum(rng.normal(0.0004, 0.018, 900)))
-    x = ctx(frame(c))
-    for i in range(60, x.n + 1):
-        g = patterns.g_tline(x, i)
-        f = patterns._tline_fit(x, i)
-        assert (g is None) == (f is None), i
-        if g:
-            assert g["start"] == f["a"] and abs(g["line"]["slope"] - f["slope"]) < 1e-12, i
+    for seed in (7, 11, 23, 42):
+        rng = np.random.default_rng(seed)
+        c = 100 * np.exp(np.cumsum(rng.normal(0.0004, 0.018, 900)))
+        x = ctx(frame(c))
+        for i in range(60, x.n + 1):
+            g = patterns.g_tline(x, i)
+            f = patterns._tline_fit(x, i)
+            assert (g is None) == (f is None), (seed, i)
+            if g:
+                assert g["start"] == f["a"] and abs(g["line"]["slope"] - f["slope"]) < 1e-12, (seed, i)
+
+
+def test_cgcl_no_second_breakout_from_a_lower_high():
+    # Real CGCL bars. The line from the 287.45 high of Sep 2026 was broken on Dec 10 (close 239.97).
+    # On Dec 11 the old code drew a new line from the 258.8 high of late October, inside the same fall,
+    # and gave a second breakout. After a break only a high made later may start a new line.
+    import types
+    from engine.indicators import pivots
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from cgcl_daily_tail import HIGH, CLOSE
+    h, c = np.array(HIGH), np.array(CLOSE)
+    n = len(h)
+    x = types.SimpleNamespace(A={"high": h, "close": c, "atr": np.full(n, np.nan)}, tf="daily",
+                              piv5=pivots(h, h, 5), n=n)
+    dec10 = n - 2
+    f = patterns._tline_fit(x, dec10)
+    assert f and h[f["a"]] == 287.45, f
+    lvl = h[f["a"]] + f["slope"] * (dec10 - f["a"])
+    assert c[dec10] > lvl and c[dec10 - 1] <= h[f["a"]] + f["slope"] * (dec10 - 1 - f["a"])
+    assert patterns._tline_fit(x, n - 1) is None
+    assert patterns._tline_fit(x, n) is None
 
 
 if __name__ == "__main__":

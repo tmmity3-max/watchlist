@@ -138,8 +138,9 @@ def _tline_fit(x: Ctx, i: int):
     TL_LOOK bars that no later high goes above (the highest of them first, then later and lower ones).
     Second anchor: a later, lower swing high such that no close since the first anchor is above the line.
     Among those lines the one touching the most swing highs wins, then the longer one, then the flatter one.
-    If every line from the major high has already been broken by a close, the next candidate high is tried,
-    so after a broken trendline the newer, smaller downtrend is used.
+    If every line from the major high has already been broken by a close, that decline is over: only a swing
+    high made after the break can start a new trendline. Highs from inside the broken decline are never used,
+    so a short-term high is not picked up right after the real breakout.
     """
     A = x.A
     h, c, at = A["high"], A["close"], A["atr"]
@@ -152,15 +153,23 @@ def _tline_fit(x: Ctx, i: int):
     seg = h[lo:i]
     after = np.r_[np.maximum.accumulate(seg[::-1])[::-1][1:], -np.inf]
     anchors = [a for a in ph if h[a] >= after[a - lo]]
+    broken_at = -1
     for a in anchors:
+        if a <= broken_at:
+            continue
         bs = ph[(ph > a) & (ph - a >= TL_GAP)]
         if not len(bs):
             continue
         t = np.arange(a + 1, i)
-        s_min = np.max((c[a + 1:i] - h[a]) / (t - a)) if len(t) else -np.inf
+        rise = (c[a + 1:i] - h[a]) / (t - a) if len(t) else np.empty(0)
+        s_min = np.max(rise) if len(rise) else -np.inf
         sl = (h[bs] - h[a]) / (bs - a)
         ok = (sl < 0) & (sl >= s_min - 1e-12)
         if not ok.any():
+            # first close above every line from this high: the decline from it ended there
+            above = np.flatnonzero(rise > sl.max() + 1e-12)
+            if len(above):
+                broken_at = max(broken_at, int(a + 1 + above[0]))
             continue
         later = ph[ph > a]
         tol = np.where(at[later] == at[later], 0.25 * at[later], 0.01 * h[later])
@@ -177,18 +186,20 @@ def _tline_fit(x: Ctx, i: int):
 def g_tline(x: Ctx, i: int):
     A = x.A
     h, c = A["high"], A["close"]
-    # The fit only changes when a new swing high is confirmed, the line is broken or its high leaves the
-    # look-back window, so it is kept between bars to keep backtests fast.
+    # The fit only changes when a new swing high is confirmed, a swing high leaves the look-back window,
+    # the line is broken or a new high goes above its first anchor, so it is kept between bars to keep
+    # backtests fast.
     cache = x.__dict__.setdefault("_tline", {})
-    npiv = int(np.searchsorted(x.piv5[0], i - 1 - 5, side="right"))
-    fit = None
-    hit = cache.get("i") == i - 1 and cache.get("npiv") == npiv
+    piv = x.piv5[0]
+    npiv = int(np.searchsorted(piv, i - 1 - 5, side="right"))
+    nlo = int(np.searchsorted(piv, max(0, i - TL_LOOK.get(x.tf, 250)), side="left"))
+    hit = cache.get("i") == i - 1 and cache.get("npiv") == npiv and cache.get("nlo") == nlo
     if hit and cache["fit"] is not None:
         f = cache["fit"]
         lvl = h[f["a"]] + f["slope"] * (i - 1 - f["a"])
-        hit = c[i - 1] <= lvl and f["a"] >= i - TL_LOOK.get(x.tf, 250)
+        hit = c[i - 1] <= lvl and h[i - 1] <= h[f["a"]]
     fit = cache["fit"] if hit else _tline_fit(x, i)
-    cache.update(i=i, npiv=npiv, fit=fit)
+    cache.update(i=i, npiv=npiv, nlo=nlo, fit=fit)
     if fit is None:
         return None
     a = fit["a"]
