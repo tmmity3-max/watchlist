@@ -17,6 +17,7 @@ import gzip
 import io
 import json
 import os
+import random
 import time
 from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
@@ -33,6 +34,7 @@ BENCH = "NIFTYBEES"            # market filter and relative strength benchmark
 
 UPSTOX_MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 UPSTOX_CANDLES = "https://api.upstox.com/v2/historical-candle/{key}/day/{to}/{frm}"
+UPSTOX_CANDLES_V3 = "https://api.upstox.com/v3/historical-candle/{key}/days/1/{to}/{frm}"
 NIFTY500_URLS = ["https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
                  "https://niftyindices.com/IndexConstituent/ind_nifty500list.csv"]
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
@@ -177,25 +179,42 @@ class Upstox:
         self._keys = keys
         return keys
 
+    def _get(self, url):
+        """GET with patient retries when Upstox says too many requests (HTTP 429)."""
+        import requests
+        r = None
+        for attempt in range(6):
+            try:
+                r = self.s.get(url, timeout=30)
+            except requests.RequestException:
+                r = None
+                time.sleep(1 + attempt)
+                continue
+            if r.status_code == 429:
+                time.sleep(min(10, 1.5 * (attempt + 1)) + random.random())
+                continue
+            return r
+        return r
+
     def candles(self, sym: str, frm: dt.date, to: dt.date) -> pd.DataFrame:
         key = self.keys().get(sym)
         if not key:
             raise KeyError(f"{sym}: not in Upstox's NSE instrument list")
-        rows, a = [], frm
-        while a <= to:                         # one year per request, as in the journal's upstox.py
-            b = min(to, a + dt.timedelta(days=364))
-            url = UPSTOX_CANDLES.format(key=urllib.parse.quote(key, safe=""), to=b, frm=a)
-            r = None
-            for attempt in range(4):
-                r = self.s.get(url, timeout=30)
-                if r.status_code == 429:
-                    time.sleep(2 * (attempt + 1))
-                    continue
-                break
+        q = urllib.parse.quote(key, safe="")
+        # The v3 address gives up to ten years of daily bars in one request, so a
+        # 5-year download is one call instead of five. The v2 yearly loop is the fallback.
+        rows, a, use_v3 = [], frm, True
+        while a <= to:
+            span = 3650 if use_v3 else 364
+            b = min(to, a + dt.timedelta(days=span))
+            url = (UPSTOX_CANDLES_V3 if use_v3 else UPSTOX_CANDLES).format(key=q, to=b, frm=a)
+            r = self._get(url)
+            if use_v3 and (r is None or r.status_code not in (200, 429)):
+                use_v3 = False                  # try the old address for this symbol
+                continue
             if r is None or r.status_code != 200:
                 raise RuntimeError(f"{sym}: Upstox HTTP {getattr(r, 'status_code', '?')}")
             rows += r.json().get("data", {}).get("candles", [])
-            time.sleep(0.05)
             a = b + dt.timedelta(days=1)
         if not rows:
             return pd.DataFrame(columns=COLS)
@@ -289,7 +308,7 @@ def load(symbols: list[str], source: str = "upstox", years: float = 5, csv_dir: 
                 except Exception as e:  # noqa: BLE001
                     return s, None, str(e)
 
-            with ThreadPoolExecutor(max_workers=6) as pool:          # a few downloads at a time
+            with ThreadPoolExecutor(max_workers=4) as pool:          # a few downloads at a time
                 for n, (s, new, err) in enumerate(pool.map(one, todo.items()), 1):
                     if err:
                         problems.append(err)
