@@ -57,14 +57,20 @@
 
   async function init() {
     META = await (await fetch("/api/meta")).json();
-    $("#universe").innerHTML = META.universes.map((u) => `<option value="${u}">${({ "nifty50+etf": "Nifty 50 + ETFs", nifty50: "Nifty 50", nifty500: "Nifty 500", etf: "ETFs only", custom: "My own list" })[u] || u}</option>`).join("");
+    const groups = [];
+    META.universes.forEach((u) => { let g = groups.find((x) => x.name === u.group); if (!g) groups.push(g = { name: u.group, items: [] }); g.items.push(u); });
+    $("#universe").innerHTML = groups.map((g) => `<optgroup label="${esc(g.name)}">${g.items.map((u) => `<option value="${esc(u.id)}">${esc(u.label)}</option>`).join("")}</optgroup>`).join("");
+    const fb = META.firebase || {};
+    $("#fbNote").innerHTML = fb.enabled ? `Prices and the day's scan are kept in Firebase (project <b>${esc(fb.project)}</b>), so the same day opens without downloading again.`
+      : fb.problem ? `<span class="neg">Firebase is set up but not working: ${esc(fb.problem)}</span>`
+      : (META.hosted ? "Firebase is not set up, so each visit downloads prices again. See the README to keep them in Firebase." : "");
     $("#setupList").innerHTML = META.catalog.map((c) => { CATALOG[c.id] = c; return `<label><input type="checkbox" value="${c.id}" data-kind="${c.kind}" checked>${esc(c.name)} <span class="kind">${c.kind === "pattern" ? "pattern" : c.id.toUpperCase()}${c.weekly_only ? ", weekly only" : ""}</span></label>`; }).join("");
     $("#cSetup").innerHTML += META.catalog.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
     $("#etfStrat").innerHTML = Object.entries(META.etf_strategies).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
     if (META.hosted) {
       $("#source").innerHTML = '<option value="upstox">Upstox (free, no login)</option>';
       const n = document.createElement("p"); n.className = "muted small";
-      n.textContent = `Website version: prices come from Upstox, a big list like Nifty 500 runs in batches of ${META.batch_size || META.max_symbols} (a few minutes), and nothing is kept between visits (downloads go to your browser). For your own CSV files, run it on your PC.`;
+      n.textContent = `Website version: prices come from Upstox, a big list like Nifty 500 runs in batches of ${META.batch_size || META.max_symbols} (a few minutes)${(META.firebase || {}).enabled ? "" : ", and nothing is kept between visits (downloads go to your browser)"}. For your own CSV files, run it on your PC.`;
       $(".settings .grid").before(n);
     }
     applySettings(META.defaults);
@@ -73,6 +79,8 @@
     $$(".settings input, .settings select, .settings textarea").forEach((el) => el.addEventListener("change", () => {
       $("#customWrap").hidden = $("#universe").value !== "custom"; $("#csvWrap").hidden = $("#source").value !== "csv"; saveSettings();
     }));
+    $("#universe").addEventListener("change", () => loadSavedScan(false));
+    loadSavedScan(true);
     $$("[data-sel]").forEach((b) => b.onclick = () => { const k = b.dataset.sel; $$("#setupList input").forEach((x) => x.checked = k === "all" || x.dataset.kind === k); saveSettings(); });
   }
 
@@ -212,15 +220,38 @@
   }
   ["#fStatus", "#fTf", "#fText"].forEach((s) => $(s).addEventListener("input", drawScan));
 
-  $("#runScan").onclick = async () => {
-    const res = await runJob("/api/scan", readSettings(), $("#runScan"), { verb: "Scanning", merge: mergeScans });
-    if (!res) return;
-    SCAN = res.rows.map((r, i) => Object.assign(r, { __i: i }));
+  function showScan(res, savedNote) {
+    SCAN = (res.rows || []).map((r, i) => Object.assign(r, { __i: i }));
     const m = res.market_ok;
-    $("#mkt").innerHTML = `${res.symbols} symbols, last bar ${esc(res.last_bar || "?")}. ` + (res.failed && res.failed.length ? `<b class="neg">${res.failed.length} symbols failed</b> (listed in the log). ` : "") + (m ? `Market: NIFTYBEES ${nf2.format(m.close)} is <b class="${m.ok ? "pos" : "neg"}">${m.ok ? "above" : "below"}</b> its 50 SMA (${nf2.format(m.sma50)}).` : "");
+    $("#mkt").innerHTML = (savedNote ? `<b>${esc(savedNote)}</b> ` : "") + `${res.symbols} symbols, last bar ${esc(res.last_bar || "?")}. ` + (res.failed && res.failed.length ? `<b class="neg">${res.failed.length} symbols failed</b> (listed in the log). ` : "") + (m ? `Market: NIFTYBEES ${nf2.format(m.close)} is <b class="${m.ok ? "pos" : "neg"}">${m.ok ? "above" : "below"}</b> its 50 SMA (${nf2.format(m.sma50)}).` : "");
     $("#dlScan").hidden = !SCAN.length; $("#scanFilters").hidden = !SCAN.length;
     drawScan();
     if (SCAN.length) openScanRow(0);
+  }
+
+  // The day's scan of each stock list is saved (in Firebase if it is set up, else on the computer running the
+  // server). Opening the page, or picking a list, shows it again while there are no newer end-of-day prices.
+  const HINT = $("#scanEmpty").textContent;
+  async function loadSavedScan(quiet) {
+    const s = readSettings();
+    try {
+      const r = await fetch("/api/saved_scan/get", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ universe: s.universe, custom: s.custom }) });
+      const j = await r.json();
+      if (!j.found || !j.current) { if (!quiet) { SCAN = []; $("#mkt").textContent = ""; $("#dlScan").hidden = true; $("#scanFilters").hidden = true; $("#scanTable").innerHTML = ""; $("#scanEmpty").textContent = HINT; } return; }
+      const t = new Date(j.saved_at);
+      const note = `Today's saved scan from ${t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${j.where === "firebase" ? " (Firebase)" : ""}. Press Run scanner to scan again.`;
+      log(note);
+      showScan(j.result, note);
+    } catch (e) { /* no saved scan */ }
+  }
+
+  $("#runScan").onclick = async () => {
+    const s = readSettings();
+    const res = await runJob("/api/scan", s, $("#runScan"), { verb: "Scanning", merge: mergeScans });
+    if (!res) return;
+    showScan(res);
+    fetch("/api/saved_scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ universe: s.universe, custom: s.custom, result: res }) })
+      .then((r) => r.json()).then((j) => j.saved && log(j.saved === "firebase" ? "Scan saved in Firebase for the rest of the day." : "Scan saved on this computer for the rest of the day.")).catch(() => {});
   };
 
   // ---------- charts

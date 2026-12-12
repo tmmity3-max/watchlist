@@ -35,8 +35,7 @@ BENCH = "NIFTYBEES"            # market filter and relative strength benchmark
 UPSTOX_MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 UPSTOX_CANDLES = "https://api.upstox.com/v2/historical-candle/{key}/day/{to}/{frm}"
 UPSTOX_CANDLES_V3 = "https://api.upstox.com/v3/historical-candle/{key}/days/1/{to}/{frm}"
-NIFTY500_URLS = ["https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
-                 "https://niftyindices.com/IndexConstituent/ind_nifty500list.csv"]
+
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
       "Accept": "application/json, text/csv, */*"}
 
@@ -51,34 +50,122 @@ def read_list(path: Path) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def nifty500(log=print) -> list[str]:
-    """Nifty 500 constituents from NSE's own list (cached for a week); empty list if it can't be fetched."""
+NSE_LIST = "https://nsearchives.nseindia.com/content/indices/ind_{f}.csv"
+NIFTY_LIST = "https://niftyindices.com/IndexConstituent/ind_{f}.csv"
+FNO_URL = "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv"
+FNO_INDICES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50", "SENSEX", "BANKEX", "SYMBOL"}
+
+# id: (label, group, NSE file name). The lists are downloaded from NSE and kept for a week.
+INDEX_LISTS = {
+    "niftynext50": ("Nifty Next 50", "Broad market", "niftynext50list"),
+    "nifty100": ("Nifty 100", "Broad market", "nifty100list"),
+    "nifty200": ("Nifty 200", "Broad market", "nifty200list"),
+    "nifty500": ("Nifty 500 + ETFs", "Broad market", "nifty500list"),
+    "niftytotal": ("Nifty Total Market (750)", "Broad market", "niftytotalmarket_list"),
+    "largemid250": ("Nifty LargeMidcap 250", "Broad market", "niftylargemidcap250list"),
+    "midsmall400": ("Nifty MidSmallcap 400", "Broad market", "niftymidsmallcap400list"),
+    "midcap50": ("Nifty Midcap 50", "Midcap and smallcap", "niftymidcap50list"),
+    "midcap100": ("Nifty Midcap 100", "Midcap and smallcap", "niftymidcap100list"),
+    "midcap150": ("Nifty Midcap 150", "Midcap and smallcap", "niftymidcap150list"),
+    "smallcap50": ("Nifty Smallcap 50", "Midcap and smallcap", "niftysmallcap50list"),
+    "smallcap100": ("Nifty Smallcap 100", "Midcap and smallcap", "niftysmallcap100list"),
+    "smallcap250": ("Nifty Smallcap 250", "Midcap and smallcap", "niftysmallcap250list"),
+    "microcap250": ("Nifty Microcap 250", "Midcap and smallcap", "niftymicrocap250_list"),
+    "bank": ("Nifty Bank", "Sectors", "niftybanklist"),
+    "psubank": ("Nifty PSU Bank", "Sectors", "niftypsubanklist"),
+    "finance": ("Nifty Financial Services", "Sectors", "niftyfinancelist"),
+    "it": ("Nifty IT", "Sectors", "niftyitlist"),
+    "pharma": ("Nifty Pharma", "Sectors", "niftypharmalist"),
+    "healthcare": ("Nifty Healthcare", "Sectors", "niftyhealthcarelist"),
+    "auto": ("Nifty Auto", "Sectors", "niftyautolist"),
+    "fmcg": ("Nifty FMCG", "Sectors", "niftyfmcglist"),
+    "metal": ("Nifty Metal", "Sectors", "niftymetallist"),
+    "realty": ("Nifty Realty", "Sectors", "niftyrealtylist"),
+    "energy": ("Nifty Energy", "Sectors", "niftyenergylist"),
+    "oilgas": ("Nifty Oil & Gas", "Sectors", "niftyoilgaslist"),
+    "media": ("Nifty Media", "Sectors", "niftymedialist"),
+    "consdur": ("Nifty Consumer Durables", "Sectors", "niftyconsumerdurableslist"),
+    "defence": ("Nifty India Defence", "Themes", "niftyindiadefence_list"),
+    "cpse": ("Nifty CPSE", "Themes", "niftycpselist"),
+    "pse": ("Nifty PSE", "Themes", "niftypselist"),
+    "infra": ("Nifty Infrastructure", "Themes", "niftyinfralist"),
+    "consumption": ("Nifty India Consumption", "Themes", "niftyconsumptionlist"),
+    "commodities": ("Nifty Commodities", "Themes", "niftycommoditieslist"),
+}
+
+
+def _cached_download(name: str, urls: list[str], ok, log) -> Path | None:
+    """Download a list file into the cache (kept for a week). Returns the file, or None."""
     import requests
-    f = CACHE / "nifty500.csv"
+    f = CACHE / "lists" / name
     f.parent.mkdir(parents=True, exist_ok=True)
     if not f.exists() or time.time() - f.stat().st_mtime > 7 * 86400:
-        for url in NIFTY500_URLS:
+        for url in urls:
             try:
                 r = requests.get(url, headers=UA, timeout=20)
-                if r.ok and b"Symbol" in r.content[:500]:
+                if r.ok and ok(r.content):
                     f.write_bytes(r.content)
                     break
             except Exception as e:  # noqa: BLE001
-                log(f"Nifty 500 list: {url} failed ({e})")
-    if not f.exists():
+                log(f"List download: {url} failed ({e})")
+    return f if f.exists() else None
+
+
+def index_list(key: str, log=print) -> list[str]:
+    """Constituents of an NSE index from NSE's own list; empty list if it can't be fetched."""
+    f_name = INDEX_LISTS[key][2]
+    f = _cached_download(f_name + ".csv", [NSE_LIST.format(f=f_name), NIFTY_LIST.format(f=f_name)],
+                         lambda b: b"Symbol" in b[:500], log)
+    if f is None:
         return []
     df = pd.read_csv(f)
     return [s.strip().upper() for s in df["Symbol"].dropna()]
 
 
+def nifty500(log=print) -> list[str]:
+    return index_list("nifty500", log)
+
+
+def fno(log=print) -> list[str]:
+    """Stocks with futures and options on NSE (from NSE's lot size file)."""
+    f = _cached_download("fo_mktlots.csv", [FNO_URL], lambda b: b"SYMBOL" in b[:500].upper(), log)
+    if f is None:
+        return []
+    out = []
+    for line in f.read_text(encoding="utf-8", errors="ignore").splitlines()[1:]:
+        parts = [p.strip().upper() for p in line.split(",")]
+        if len(parts) > 1 and parts[1] and parts[1] not in FNO_INDICES and not parts[1].startswith("NIFTY") and parts[1].replace("&", "").replace("-", "").isalnum():
+            out.append(parts[1])
+    return out
+
+
+def universe_options() -> list[dict]:
+    """Every stock list the page offers: {id, label, group}."""
+    out = [{"id": "nifty50+etf", "label": "Nifty 50 + ETFs", "group": "Main"},
+           {"id": "nifty50", "label": "Nifty 50", "group": "Main"},
+           {"id": "etf", "label": "ETFs only", "group": "Main"},
+           {"id": "fno", "label": "F&O stocks", "group": "Main"},
+           {"id": "custom", "label": "My own list", "group": "Main"}]
+    out += [{"id": k, "label": v[0], "group": v[1]} for k, v in INDEX_LISTS.items()]
+    return out
+
+
 def universe(name: str, custom: str = "", log=print) -> list[str]:
-    """name: nifty50, nifty500, etf, nifty50+etf, custom (custom = text with one symbol per line or comma)."""
+    """name: an id from universe_options() (custom = text with one symbol per line or comma)."""
     etfs = read_list(UNIVERSES / "etfs.txt")
     if name == "etf":
         syms = etfs
     elif name == "nifty500":
         syms = nifty500(log) or read_list(UNIVERSES / "nifty50.txt")
         syms = syms + etfs
+    elif name in INDEX_LISTS:
+        syms = index_list(name, log)
+        if not syms:
+            raise ValueError(f"The {INDEX_LISTS[name][0]} list could not be downloaded from NSE. Try again later.")
+    elif name == "fno":
+        syms = fno(log)
+        if not syms:
+            raise ValueError("The F&O stock list could not be downloaded from NSE. Try again later.")
     elif name == "custom":
         syms = [s.strip().upper().replace(".NS", "") for s in custom.replace(",", "\n").splitlines() if s.strip()]
     elif name == "nifty50":
@@ -138,10 +225,13 @@ def _write_cache(f: Path, df: pd.DataFrame) -> None:
 
 
 def _fresh(df: pd.DataFrame, f: Path) -> bool:
-    """Cached file already has the latest session (checked again after 30 minutes)."""
+    """Cached file already has the latest session: downloaded in the last 30 minutes, or after the latest
+    end-of-day time (8:00 or 16:00 India time on a weekday), so there can't be a newer bar yet."""
     if df.empty or not f.exists():
         return False
-    if time.time() - f.stat().st_mtime < 1800:
+    from . import cloud
+    mt = f.stat().st_mtime
+    if time.time() - mt < 1800 or mt >= cloud.last_cutoff().timestamp():
         return True
     today = pd.Timestamp(dt.date.today())
     last = df.index.max()
@@ -254,8 +344,10 @@ def _yahoo(symbols: list[str], start: dt.date, log=print) -> dict[str, pd.DataFr
 
 # ---------------------------------------------------------------- public
 def load(symbols: list[str], source: str = "upstox", years: float = 5, csv_dir: str = "",
-         log=print, refresh: bool = True) -> tuple[dict[str, pd.DataFrame], list[str]]:
-    """Returns ({symbol: daily DataFrame}, [problems]). The benchmark (NIFTYBEES) is always included."""
+         log=print, refresh: bool = True, force: bool = False) -> tuple[dict[str, pd.DataFrame], list[str]]:
+    """Returns ({symbol: daily DataFrame}, [problems]). The benchmark (NIFTYBEES) is always included.
+    Prices that aren't fresh on this computer are first looked up in Firebase (if set up, see cloud.py), then
+    downloaded; new downloads are saved back to Firebase. force: download again even if fresh."""
     syms = list(dict.fromkeys([s.upper() for s in symbols] + [BENCH]))
     start = dt.date.today() - dt.timedelta(days=int(years * 365.25) + 10)
     data: dict[str, pd.DataFrame] = {}
@@ -286,8 +378,36 @@ def load(symbols: list[str], source: str = "upstox", years: float = 5, csv_dir: 
         if not df.empty and df.index.min() > pd.Timestamp(start) + pd.Timedelta(days=10):
             df = pd.DataFrame(columns=COLS)          # cache is shorter than asked: fetch it all again
         data[s] = df
-        if refresh and not _fresh(df, f):
+        if refresh and (force or not _fresh(df, f)):
             todo[s] = (df.index.max().date() + dt.timedelta(days=1)) if not df.empty else start
+
+    from . import cloud
+    if todo and not force and cloud.enabled():
+        cutoff = cloud.last_cutoff()
+        got = cloud.get_prices(source, list(todo), log)
+        used = fresh = 0
+        for s, (cdf, checked) in got.items():
+            try:
+                cdf = _clean(cdf)
+            except Exception:  # noqa: BLE001
+                continue
+            if cdf.empty or cdf.index.min() > pd.Timestamp(start) + pd.Timedelta(days=10):
+                continue                                 # Firebase has fewer years than asked
+            if data[s].empty or cdf.index.max() >= data[s].index.max():
+                data[s] = cdf
+                f = folder / f"{s}.csv"
+                _write_cache(f, cdf)
+                if checked:
+                    os.utime(f, (checked.timestamp(), checked.timestamp()))
+                used += 1
+            if checked and checked >= cutoff and cdf.index.max() >= data[s].index.max():
+                del todo[s]
+                fresh += 1
+            else:
+                todo[s] = data[s].index.max().date() + dt.timedelta(days=1)
+        if got:
+            log(f"Firebase: {used} symbols loaded, {fresh} already up to date today.")
+    downloaded: dict[str, pd.DataFrame] = {}
 
     if todo:
         log(f"Downloading {len(todo)} symbols from {source} ...")
@@ -316,6 +436,7 @@ def load(symbols: list[str], source: str = "upstox", years: float = 5, csv_dir: 
                         df = pd.concat([data[s], new]) if not data[s].empty else new
                         df = _clean(df) if not df.empty else df
                         data[s] = df
+                        downloaded[s] = df
                         _write_cache(folder / f"{s}.csv", df)
                     if n % 25 == 0:
                         log(f"  {n}/{len(todo)}")
@@ -329,7 +450,10 @@ def load(symbols: list[str], source: str = "upstox", years: float = 5, csv_dir: 
                 continue
             df = _clean(pd.concat([data[s], new])) if not data[s].empty else new
             data[s] = df
+            downloaded[s] = df
             _write_cache(folder / f"{s}.csv", df)
+    if downloaded:
+        cloud.put_prices(source, downloaded, log)
 
     data = {s: d[d.index >= pd.Timestamp(start)] for s, d in data.items() if d is not None and not d.empty}
     for s in syms:

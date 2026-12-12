@@ -1,9 +1,11 @@
 """Swing dashboard: a small web server on your own computer. Run start_dashboard.bat (or
 `python server.py`) and open http://127.0.0.1:8765 in your browser. Nothing is sent anywhere except
-the price downloads (Upstox's public candle API, or Yahoo if you pick it)."""
+the price downloads (Upstox's public candle API, or Yahoo if you pick it), and your own Firebase project
+if you set one up (see engine/cloud.py)."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import io
 import json
 import math
@@ -20,6 +22,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from engine import cloud as C
 from engine import data as D
 from engine import etf as E
 from engine import runner as R
@@ -106,7 +109,7 @@ def get_data(o, log, symbols=None):
     if need or o.get("refresh"):
         log(f"Loading prices for {len(need) if need else len(syms)} symbols from {o['source']} ...")
         got, problems = D.load(need or syms, source=o["source"], years=float(o["years"]), csv_dir=o.get("csv_dir", ""),
-                               log=log, refresh=True)
+                               log=log, refresh=True, force=bool(o.get("refresh")))
         for p in problems[:40]:
             log("  " + p)
         if len(problems) > 40:
@@ -219,7 +222,7 @@ def meta():
     return {"catalog": R.catalog(), "defaults": DEFAULTS, "etf_strategies": E.STRATEGIES,
             "hosted": HOSTED, "max_symbols": MAX_HOSTED if HOSTED else None,
             "batch_size": BATCH_HOSTED if HOSTED else None,
-            "universes": ["nifty50+etf", "nifty50", "nifty500", "etf", "custom"]}
+            "universes": D.universe_options(), "firebase": C.status()}
 
 
 @app.post("/api/universe")
@@ -233,6 +236,49 @@ def api_universe(body: dict):
     if not syms:
         raise HTTPException(400, "The symbol list is empty.")
     return {"symbols": syms}
+
+
+# ---------------------------------------------------------------- the day's scan, kept to open again
+def scan_key(o) -> str:
+    u = str(o.get("universe") or "nifty50+etf")
+    if u == "custom":
+        syms = sorted(clean_symbols(str(o.get("custom", "")).replace(",", "\n").splitlines()))
+        u = "custom_" + hashlib.sha1(",".join(syms).encode()).hexdigest()[:12]
+    return "".join(ch if ch.isalnum() or ch in "_+-" else "_" for ch in u)
+
+
+def _local_scan_file(key: str) -> Path:
+    return D.CACHE / "saved_scans" / f"{key}.json"
+
+
+@app.post("/api/saved_scan")
+def save_scan(body: dict):
+    """body: {universe, custom, result}. Kept in Firebase if it is set up, else in a file on this computer."""
+    key, res = scan_key(body), body.get("result") or {}
+    if not res.get("rows") and not res.get("symbols"):
+        raise HTTPException(400, "Nothing to save")
+    if C.put_scan(key, res):
+        return {"saved": "firebase"}
+    f = _local_scan_file(key)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(dict(res, saved_at=dt.datetime.now(dt.timezone.utc).isoformat())), encoding="utf-8")
+    return {"saved": "local"}
+
+
+@app.post("/api/saved_scan/get")
+def get_saved_scan(body: dict):
+    """The last saved scan of this list and whether it is still today's (no newer end-of-day bars since)."""
+    key = scan_key(body)
+    res = C.get_scan(key)
+    where = "firebase"
+    if res is None:
+        f = _local_scan_file(key)
+        if not f.exists():
+            return {"found": False}
+        res, where = json.loads(f.read_text(encoding="utf-8")), "local"
+    saved = dt.datetime.fromisoformat(res.get("saved_at"))
+    return JSONResponse(clean({"found": True, "where": where, "saved_at": saved.isoformat(),
+                               "current": saved >= C.last_cutoff(), "result": res}))
 
 
 @app.post("/api/scan")

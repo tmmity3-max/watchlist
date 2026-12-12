@@ -3,3 +3,5 @@ scans/
 data_cache/
 .venv/
 *.bat
+firebase-key.json
+*-firebase-adminsdk-*.json

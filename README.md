@@ -65,7 +65,7 @@ same code with a few limits, because Vercel runs it as a short-lived server with
   the results table is worked out again from all the trades.
 - Each run downloads fresh prices unless the server is still warm from a recent run, so the first scan of the
   day takes longer. One batch that takes more than 5 minutes is stopped by Vercel.
-- Nothing is kept between visits: use the Download buttons to keep results.
+- Nothing is kept between visits unless Firebase is set up (see below); use the Download buttons to keep results.
 - There is no login yet, so anyone who has the address can open the page and run scans.
 
 `vercel.json` and `api/index.py` set this up; the server runs in Vercel's Mumbai region.
@@ -79,9 +79,49 @@ same code with a few limits, because Vercel runs it as a short-lived server with
 
 Downloads are kept in `data_cache/`. Tick **Download fresh prices now** to fetch the latest day again.
 
-Lists of stocks are in `universes/`. `nifty50.txt` was typed in by hand, so check it against
-https://www.niftyindices.com after an index change. Nifty 500 is downloaded from NSE and cached for a week.
-Choose **My own list** to type any symbols.
+## Stock lists
+
+- **Main:** Nifty 50 + ETFs, Nifty 50, ETFs only, F&O stocks (every stock with futures and options), and
+  **My own list** to type any symbols.
+- **Broad market:** Nifty Next 50, 100, 200, 500 + ETFs, Total Market (about 750), LargeMidcap 250,
+  MidSmallcap 400.
+- **Midcap and smallcap:** Nifty Midcap 50, 100 and 150, Smallcap 50, 100 and 250, Microcap 250.
+- **Sectors:** Bank, PSU Bank, Financial Services, IT, Pharma, Healthcare, Auto, FMCG, Metal, Realty, Energy,
+  Oil & Gas, Media, Consumer Durables.
+- **Themes:** India Defence, CPSE, PSE, Infrastructure, India Consumption, Commodities.
+
+Every list except Nifty 50 and the ETFs is downloaded from NSE's own constituent files and kept for a week.
+`universes/nifty50.txt` and `universes/etfs.txt` were typed in by hand, so check Nifty 50 against
+https://www.niftyindices.com after an index change. On the website a big list runs in batches of 100.
+
+## Keeping the day's data (Firebase)
+
+Prices are only downloaded again after a new end-of-day bar can exist (8:00 and 16:00 India time on
+weekdays), and each list's latest scan is saved. Opening the page, or picking a list, shows today's saved
+scan straight away; press **Run scanner** to scan again. **Download fresh prices now** always downloads.
+
+On your PC this works by itself (files in `data_cache/`). The website has no disk, so it needs Firebase to
+keep anything between visits. With Firebase set up, both your PC and the website keep the prices and the
+day's scans in your own Firebase project (Cloud Firestore), and the first scan of the day only downloads once.
+Firebase's free plan is enough: a full Nifty Total Market scan uses about 750 reads and 750 writes a day out of
+the free 50,000 reads and 20,000 writes.
+
+1. Open https://console.firebase.google.com , press **Create a project**, and give it a name. The free
+   **Spark** plan is fine.
+2. In the project, open **Build > Firestore Database > Create database**. Pick a location
+   (`asia-south1 (Mumbai)` is closest) and **production mode**.
+3. Open **Project settings (gear) > Service accounts > Generate new private key**. A `.json` file
+   downloads. Keep it private: it can read and write your database.
+4. On your PC: put that file in the dashboard folder and rename it `firebase-key.json` (git ignores this
+   name, so it is never uploaded).
+5. On Vercel: **Project > Settings > Environment Variables**, add `FIREBASE_SERVICE_ACCOUNT` and paste the
+   whole contents of the `.json` file as the value, then **Redeploy**.
+
+The settings box says "Prices and the day's scan are kept in Firebase" when it works, or shows the problem
+when it doesn't. Without Firebase the dashboard works as before.
+
+In Firestore, prices are in `prices_upstox` (one document per symbol) and scans in `scans` (one per list).
+Production mode blocks every browser, so only the dashboard's server can use the data, with the key.
 
 ## Command line (optional)
 
@@ -108,4 +148,6 @@ Choose **My own list** to type any symbols.
 - `server.py`: the local web server. `static/`: the page. `static/vendor/`: chart and drawing tools copied from
   the trading journal (the chart has one addition for entry, stop and target lines and trade marks).
 - `tests/`: `make_test_data.py` writes made-up prices for testing; `test_patterns.py` checks pattern breakouts
-  on hand-drawn charts (`python tests/test_patterns.py`).
+  on hand-drawn charts (`python tests/test_patterns.py`); `test_cloud.py` checks the Firebase store against an
+  in-memory stand-in (`python tests/test_cloud.py`).
+- `engine/cloud.py`: the optional Firebase store.

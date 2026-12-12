@@ -4,3 +4,5 @@ __pycache__/
 data_cache/
 scans/
 .pytest_cache/
+firebase-key.json
+*-firebase-adminsdk-*.json
