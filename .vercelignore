@@ -1,0 +1,5 @@
+tests/
+scans/
+data_cache/
+.venv/
+*.bat

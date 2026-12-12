@@ -10,6 +10,19 @@
   const SAVE = "swing-dash-settings";
   let META = null, SCAN = [], TRADES = [], STATS = [], CATALOG = {};
 
+  // ---------- CSV downloads made in the browser (works the same on the PC and on the website)
+  function saveCsv(rows, name) {
+    if (!rows || !rows.length) return;
+    const cols = Object.keys(rows[0]).filter((k) => k !== "__i" && k !== "info");
+    const cell = (v) => { v = v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const text = [cols.join(",")].concat(rows.map((r) => cols.map((c) => cell(r[c])).join(","))).join("\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+    a.download = `${name}_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.parentNode.removeChild(a);
+  }
+  let ETF_TRADES = [], ETF_NAME = "";
+
   // ---------- theme
   const setTheme = (t) => { document.documentElement.dataset.theme = t; localStorage.setItem("swing-theme", t); };
   setTheme(localStorage.getItem("swing-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
@@ -48,8 +61,15 @@
     $("#setupList").innerHTML = META.catalog.map((c) => { CATALOG[c.id] = c; return `<label><input type="checkbox" value="${c.id}" data-kind="${c.kind}" checked>${esc(c.name)} <span class="kind">${c.kind === "pattern" ? "pattern" : c.id.toUpperCase()}${c.weekly_only ? ", weekly only" : ""}</span></label>`; }).join("");
     $("#cSetup").innerHTML += META.catalog.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
     $("#etfStrat").innerHTML = Object.entries(META.etf_strategies).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+    if (META.hosted) {
+      $("#source").innerHTML = '<option value="upstox">Upstox (free, no login)</option>';
+      const n = document.createElement("p"); n.className = "muted small";
+      n.textContent = `Website version: up to ${META.max_symbols} symbols per run, prices come from Upstox, and nothing is kept between visits (downloads go to your browser). For Nifty 500 or your own CSV files, run it on your PC.`;
+      $(".settings .grid").before(n);
+    }
     applySettings(META.defaults);
     try { applySettings(JSON.parse(localStorage.getItem(SAVE) || "{}")); } catch (e) { /* ignore */ }
+    if (META.hosted) { $("#source").value = "upstox"; $("#csvWrap").hidden = true; if ($("#universe").value === "nifty500") $("#universe").value = "nifty50+etf"; }
     $$(".settings input, .settings select, .settings textarea").forEach((el) => el.addEventListener("change", () => {
       $("#customWrap").hidden = $("#universe").value !== "custom"; $("#csvWrap").hidden = $("#source").value !== "csv"; saveSettings();
     }));
@@ -62,7 +82,9 @@
     $(".logbox").open = true; log(`--- ${new Date().toLocaleTimeString()} ${label}`);
     try {
       const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const { job } = await r.json();
+      const first = await r.json();
+      if (first.done) { (first.log || []).forEach(log); if (first.error) throw new Error(first.error); return first.result; }   // the website answers at once
+      const job = first.job;
       let since = 0;
       for (;;) {
         await new Promise((res) => setTimeout(res, 700));
@@ -137,8 +159,9 @@
   }
   async function showChart(host, q, title, sub) {
     const s = readSettings();
-    const p = new URLSearchParams(Object.assign({ source: s.source, csv_dir: s.csv_dir, years: s.years }, q));
-    const r = await fetch("/api/chart?" + p);
+    const body = Object.assign({ source: s.source, csv_dir: s.csv_dir, years: s.years }, q);
+    if (body.trades) body.trades = TRADES.filter((t) => t.symbol === q.symbol); else delete body.trades;
+    const r = await fetch("/api/chart", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!r.ok) { const m = "Chart: " + ((await r.json().catch(() => ({}))).detail || r.status); log(m); alert(m); return; }
     const data = await r.json();
     const o = makeChart(host);
@@ -147,7 +170,7 @@
   }
   function openScanRow(i) {
     const r = SCAN[i]; if (!r) return;
-    showChart($("#scanChartHost"), { symbol: r.symbol, tf: r.timeframe, setup: r.setup, row: i },
+    showChart($("#scanChartHost"), { symbol: r.symbol, tf: r.timeframe, setup: r.setup, level: r },
       `${r.symbol} · ${r.timeframe}`, `${r.setup_name}: ${r.status}, entry ${num(r.entry)}, stop ${num(r.stop)}${r.target != null ? ", target " + num(r.target) : ""}`);
   }
   $("#cGo").onclick = () => {
@@ -218,8 +241,13 @@
     const tr = res.trades.map((r, i) => Object.assign(r, { __i: i }));
     const cols = tr.length ? Object.keys(tr[0]).filter((k) => k !== "__i").map((k) => ({ k, h: k.replace(/_/g, " "), t: typeof tr[0][k] === "string", f: typeof tr[0][k] === "number" ? num : null })) : [];
     table($("#etfTrades"), tr, cols, null);
-    const dl = $("#dlEtf"); dl.href = "/api/download/etf?strategy=" + body.strategy; dl.hidden = !tr.length;
+    ETF_TRADES = tr; ETF_NAME = body.strategy; $("#dlEtf").hidden = !tr.length;
   };
+
+  $("#dlScan").onclick = (e) => { e.preventDefault(); saveCsv(SCAN, "scan"); };
+  $("#dlStats").onclick = (e) => { e.preventDefault(); saveCsv(STATS, "backtest_results"); };
+  $("#dlTrades").onclick = (e) => { e.preventDefault(); saveCsv(TRADES, "backtest_trades"); };
+  $("#dlEtf").onclick = (e) => { e.preventDefault(); saveCsv(ETF_TRADES, "etf_" + ETF_NAME); };
 
   init().catch((e) => log("Could not start: " + e.message));
 })();

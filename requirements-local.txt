@@ -1,0 +1,3 @@
+# Extra packages for running on your own PC (Yahoo Finance as a backup price source).
+-r requirements.txt
+yfinance>=0.2.40

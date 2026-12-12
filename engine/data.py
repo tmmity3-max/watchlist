@@ -16,14 +16,17 @@ import datetime as dt
 import gzip
 import io
 import json
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 from pathlib import Path
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
-CACHE = ROOT / "data_cache"
+# On Vercel only /tmp can be written, and it is wiped when the server goes cold.
+CACHE = Path("/tmp/swing_cache") if os.environ.get("VERCEL") else ROOT / "data_cache"
 UNIVERSES = ROOT / "universes"
 COLS = ["open", "high", "low", "close", "volume"]
 BENCH = "NIFTYBEES"            # market filter and relative strength benchmark
@@ -203,7 +206,11 @@ class Upstox:
 
 # ---------------------------------------------------------------- yahoo
 def _yahoo(symbols: list[str], start: dt.date, log=print) -> dict[str, pd.DataFrame]:
-    import yfinance as yf
+    try:
+        import yfinance as yf
+    except ImportError:
+        log("Yahoo needs the yfinance package (pip install yfinance). Use Upstox instead.")
+        return {}
     out: dict[str, pd.DataFrame] = {}
     tick = [s + ".NS" for s in symbols]
     for k in range(0, len(tick), 50):
@@ -274,17 +281,25 @@ def load(symbols: list[str], source: str = "upstox", years: float = 5, csv_dir: 
             up = None
         if up:
             end = dt.date.today()
-            for n, (s, frm) in enumerate(todo.items(), 1):
+
+            def one(item):
+                s, frm = item
                 try:
-                    new = up.candles(s, frm, end) if frm <= end else pd.DataFrame(columns=COLS)
-                    df = pd.concat([data[s], new]) if not data[s].empty else new
-                    df = _clean(df) if not df.empty else df
-                    data[s] = df
-                    _write_cache(folder / f"{s}.csv", df)
+                    return s, (up.candles(s, frm, end) if frm <= end else pd.DataFrame(columns=COLS)), None
                 except Exception as e:  # noqa: BLE001
-                    problems.append(str(e))
-                if n % 25 == 0:
-                    log(f"  {n}/{len(todo)}")
+                    return s, None, str(e)
+
+            with ThreadPoolExecutor(max_workers=6) as pool:          # a few downloads at a time
+                for n, (s, new, err) in enumerate(pool.map(one, todo.items()), 1):
+                    if err:
+                        problems.append(err)
+                    else:
+                        df = pd.concat([data[s], new]) if not data[s].empty else new
+                        df = _clean(df) if not df.empty else df
+                        data[s] = df
+                        _write_cache(folder / f"{s}.csv", df)
+                    if n % 25 == 0:
+                        log(f"  {n}/{len(todo)}")
     elif source == "yahoo" and todo:
         first = min(todo.values())
         got = _yahoo(list(todo), min(first, start) if any(data[s].empty for s in todo) else first, log)

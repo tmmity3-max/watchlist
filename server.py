@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import json
 import math
+import os
 import threading
 import traceback
 import uuid
@@ -31,6 +32,10 @@ app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 LOCK = threading.Lock()
 STATE: dict = {"data": {}, "key": None, "scan": None, "trades": None, "stats": None, "etf": {}}
 JOBS: dict[str, dict] = {}
+# On Vercel each request may land on a different short-lived server, so work runs inside the request
+# (no background jobs), downloads go to /tmp, and one run is capped at MAX_HOSTED symbols.
+HOSTED = bool(os.environ.get("VERCEL"))
+MAX_HOSTED = int(os.environ.get("SWING_MAX_SYMBOLS", "120"))
 
 DEFAULTS = {"universe": "nifty50+etf", "custom": "", "source": "upstox", "csv_dir": "", "years": 5,
             "capital": 500000, "risk_pct": 1.0, "max_pos_pct": 20.0, "ignore_market": False,
@@ -81,6 +86,12 @@ def get_data(o, log, symbols=None):
     syms = symbols or D.universe(o["universe"], o.get("custom", ""), log=log)
     if not syms:
         raise ValueError("The symbol list is empty.")
+    if HOSTED:
+        if o["source"] == "csv":
+            raise ValueError("The website can't read a folder on your computer. Pick Upstox or Yahoo, or run the dashboard on your PC.")
+        if len(syms) > MAX_HOSTED:
+            raise ValueError(f"The website version takes up to {MAX_HOSTED} symbols per run (you picked {len(syms)}). "
+                             "Use Nifty 50 + ETFs or your own list, or run the dashboard on your PC for Nifty 500.")
     key = (o["source"], o.get("csv_dir", ""), float(o["years"]))
     with LOCK:
         have = STATE["data"] if STATE["key"] == key else {}
@@ -102,7 +113,15 @@ def get_data(o, log, symbols=None):
     return have, [s for s in syms if s in have]
 
 
-def start_job(fn, body) -> str:
+def start_job(fn, body):
+    if HOSTED:                                   # run now and answer with the result
+        lines = []
+        try:
+            res, err = fn(opts(body), lines.append), None
+        except Exception as e:  # noqa: BLE001
+            res, err = None, str(e)
+            lines.append("Error: " + str(e))
+        return {"done": True, "error": err, "log": lines, "result": res}
     jid = uuid.uuid4().hex[:10]
     job = {"id": jid, "log": [], "done": False, "error": None, "result": None, "started": dt.datetime.now().isoformat()}
     JOBS[jid] = job
@@ -121,7 +140,7 @@ def start_job(fn, body) -> str:
             job["done"] = True
 
     threading.Thread(target=work, daemon=True).start()
-    return jid
+    return {"job": jid}
 
 
 # ---------------------------------------------------------------- jobs
@@ -131,15 +150,16 @@ def do_scan(o, log):
     df = R.scan(data, syms, ids, tfs(o), params(o), log=log)
     with LOCK:
         STATE["scan"] = df
-    if len(df):
+    if len(df) and not HOSTED:
         SCANS.mkdir(exist_ok=True)
         f = SCANS / f"scan_{dt.date.today():%Y-%m-%d}.csv"
         df.drop(columns=["_info"], errors="ignore").to_csv(f, index=False)
         log(f"Saved {len(df)} rows to {f}")
-    else:
+    elif not len(df):
         log("No signals today.")
     last = max((d.index[-1] for d in data.values() if len(d)), default=None)
-    return {"rows": records(df, drop=("_info",)), "symbols": len(syms), "last_bar": clean(last),
+    rows = records(df.rename(columns={"_info": "info"}) if len(df) else df)
+    return {"rows": rows, "symbols": len(syms), "last_bar": clean(last),
             "market_ok": market_ok(data)}
 
 
@@ -189,22 +209,23 @@ def index():
 @app.get("/api/meta")
 def meta():
     return {"catalog": R.catalog(), "defaults": DEFAULTS, "etf_strategies": E.STRATEGIES,
+            "hosted": HOSTED, "max_symbols": MAX_HOSTED if HOSTED else None,
             "universes": ["nifty50+etf", "nifty50", "nifty500", "etf", "custom"]}
 
 
 @app.post("/api/scan")
 def api_scan(body: dict):
-    return {"job": start_job(do_scan, body)}
+    return JSONResponse(clean(start_job(do_scan, body)))
 
 
 @app.post("/api/backtest")
 def api_backtest(body: dict):
-    return {"job": start_job(do_backtest, body)}
+    return JSONResponse(clean(start_job(do_backtest, body)))
 
 
 @app.post("/api/etf")
 def api_etf(body: dict):
-    return {"job": start_job(do_etf, body)}
+    return JSONResponse(clean(start_job(do_etf, body)))
 
 
 @app.get("/api/job/{jid}")
@@ -218,26 +239,31 @@ def job(jid: str, since: int = 0):
     return JSONResponse(clean(out))
 
 
-@app.get("/api/chart")
-def chart(symbol: str, tf: str = "daily", setup: str = "", row: int = -1, trades: int = 0,
-          source: str = "", csv_dir: str = "", years: float = 0):
-    symbol = symbol.upper().strip()
+@app.post("/api/chart")
+def chart(body: dict):
+    """body: {symbol, tf, setup, level (a scanner row), trades (backtest trades for this symbol), source, csv_dir, years}.
+    Everything the chart needs comes with the request, so it also works on Vercel."""
+    symbol = str(body.get("symbol", "")).upper().strip()
+    tf = body.get("tf") or "daily"
+    setup = body.get("setup") or ""
     with LOCK:
         data = STATE["data"]
-        scan_df, T = STATE["scan"], STATE["trades"]
     if symbol not in data:
-        o = opts({"source": source or DEFAULTS["source"], "csv_dir": csv_dir, "years": years or DEFAULTS["years"]})
+        o = opts({k: body.get(k) for k in ("source", "csv_dir", "years")})
         data, _ = get_data(o, lambda m: None, symbols=[symbol])
     if symbol not in data:
         raise HTTPException(404, f"No prices for {symbol}")
-    level = None
-    if row >= 0 and scan_df is not None and row < len(scan_df):
-        level = scan_df.iloc[row].to_dict()
-        setup = setup or level["setup"]
-    tsel = None
-    if trades and T is not None and len(T):
-        tsel = T[(T["symbol"] == symbol) & (T["timeframe"] == tf) & ((T["setup"] == setup) if setup else True)]
-    payload = R.chart(data, symbol, tf, params(opts({})), setup_id=setup or None, trades=tsel, level_row=level)
+    level = body.get("level") or None
+    if level:
+        level = dict(level, _info=level.get("info") or {})
+        setup = setup or level.get("setup", "")
+    tsel = pd.DataFrame(body.get("trades") or [])
+    if len(tsel):
+        tsel = tsel[(tsel["symbol"] == symbol) & (tsel["timeframe"] == tf)]
+        if setup:
+            tsel = tsel[tsel["setup"] == setup]
+    payload = R.chart(data, symbol, tf, params(opts({})), setup_id=setup or None, trades=tsel if len(tsel) else None,
+                      level_row=level)
     if payload is None:
         raise HTTPException(404, f"Not enough bars for {symbol}")
     return JSONResponse(clean(payload))

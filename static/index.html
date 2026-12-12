@@ -52,7 +52,7 @@
   <section id="tab-scan" class="pane on">
     <div class="bar"><button id="runScan" class="primary">Run scanner</button>
       <span id="mkt" class="muted"></span>
-      <a id="dlScan" class="ghost btnlink" href="/api/download/scan" hidden>Download CSV</a></div>
+      <a id="dlScan" class="ghost btnlink" href="#" hidden>Download CSV</a></div>
     <div class="filters" id="scanFilters" hidden>
       <label>Status <select id="fStatus"><option value="">All</option><option>BUY NEXT OPEN</option><option>BUY ABOVE</option><option>WATCH</option></select></label>
       <label>Timeframe <select id="fTf"><option value="">All</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></label>
@@ -68,8 +68,8 @@
     <div class="bar"><button id="runBt" class="primary">Run backtest</button>
       <label class="check"><input id="exTarget" type="checkbox" checked> Pattern exit: target</label>
       <label class="check"><input id="exTrail" type="checkbox" checked> Pattern exit: 20 EMA trail</label>
-      <a id="dlStats" class="ghost btnlink" href="/api/download/stats" hidden>Download results</a>
-      <a id="dlTrades" class="ghost btnlink" href="/api/download/trades" hidden>Download trades</a></div>
+      <a id="dlStats" class="ghost btnlink" href="#" hidden>Download results</a>
+      <a id="dlTrades" class="ghost btnlink" href="#" hidden>Download trades</a></div>
     <p class="muted small">Results are in R (1R = the risk from entry to stop). No brokerage, taxes or slippage. When the stop and target are both hit on one bar, the stop is counted first.</p>
     <div class="tablewrap"><table id="statTable" class="data"></table></div>
     <h3 id="tradesHead" hidden>Trades <span class="muted small">(click a row to see it on the chart)</span></h3>
@@ -79,7 +79,7 @@
 
   <section id="tab-etf" class="pane">
     <div class="bar"><select id="etfStrat"></select><button id="runEtf" class="primary">Run</button>
-      <a id="dlEtf" class="ghost btnlink" hidden>Download trades</a></div>
+      <a id="dlEtf" class="ghost btnlink" href="#" hidden>Download trades</a></div>
     <p class="muted small">Uses the ETF list in universes/etfs.txt and the capital above. Shows the money value of the account each day.</p>
     <div id="etfSummary" class="kpis"></div>
     <canvas id="etfCurve" class="curve" height="260"></canvas>

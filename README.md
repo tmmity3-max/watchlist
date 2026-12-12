@@ -32,11 +32,26 @@ and a position no bigger than 20% of capital. You can change all of these on the
 1. Install **Python 3.10 or newer** from https://www.python.org/downloads/ . On the first installer screen,
    tick **Add python.exe to PATH**.
 2. Download this folder (on GitHub: **Code > Download ZIP**, then unzip it), or `git clone` it.
-3. Double-click **setup_windows.bat** once. It makes a private `.venv` folder and installs the packages.
+3. Double-click **setup_windows.bat** once. It makes a private `.venv` folder and installs the packages in
+   `requirements-local.txt`.
 4. Double-click **start_dashboard.bat**. Your browser opens http://127.0.0.1:8765 . Keep the black window
    open while you use the page, and close it to stop.
 5. Press **Run scanner**. The first run downloads about 5 years of prices for each stock, so it takes a few
    minutes for Nifty 50 and longer for Nifty 500. Later runs only fetch the new days.
+
+## The website (Vercel)
+
+The repo is linked to Vercel, so every push to main is published at your Vercel address. The website runs the
+same code with a few limits, because Vercel runs it as a short-lived server with no disk of its own:
+
+- Prices come from Upstox only, up to 120 symbols per run (Nifty 50 + ETFs or your own list). Nifty 500 and
+  your CSV folder only work on your PC.
+- Each run downloads fresh prices unless the server is still warm from a recent run, so the first scan of the
+  day takes longer. A run that takes more than 5 minutes is stopped by Vercel.
+- Nothing is kept between visits: use the Download buttons to keep results.
+- There is no login yet, so anyone who has the address can open the page and run scans.
+
+`vercel.json` and `api/index.py` set this up; the server runs in Vercel's Mumbai region.
 
 ## Where prices come from
 
